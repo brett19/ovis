@@ -154,6 +154,8 @@ export const CHAT_JA: Record<string, string> = {
   "saved state": "保存された状態",
   "Runs in the terminal": "ターミナルで実行されます",
   "Not attached, sent as plain text: {skills}": "添付されずプレーンテキストとして送信: {skills}",
+  "Sent to the agent directly": "エージェントに直接送信",
+  "Typed into the terminal": "ターミナルに入力",
   "No result seen": "結果を確認できません",
   "Answer": "回答する",
   "Terminal output changed after {command}, not confirmed": "{command} の後にターミナル出力が変わりましたが、未確認です",

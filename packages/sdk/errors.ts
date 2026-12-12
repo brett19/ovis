@@ -60,7 +60,8 @@ const FAP_ERROR_CODES: ReadonlySet<string> = new Set([
 /** Ovis host error codes the SDK reads or its callers act on: any other host code is reported as `http_<status>`. */
 const HOST_ERROR_CODES: ReadonlySet<string> = new Set([
   "writes_held", "unsupported", "unsupported_platform", "timeout", "busy", "rate_limited", "conversation_read_pending",
-  "read_only", "owner_only", "forbidden", "unauthorized", "token_required", "not_found", "machine_not_found",
+  "read_only", "owner_only", "drive_only", "outside_pane", "forbidden", "unauthorized", "token_required", "not_found",
+  "pane_unknown", "ambiguous_path", "too_large", "not_text", "mixed_line_endings", "machine_not_found",
   "machine_offline", "watch_roster_unsupported", "pc_update_required", "invalid_query", "invalid_arguments",
   "method_not_allowed", "stale_revision", "file_busy", "pane_not_found", "conflict",
   // the SDK's own name for a terminal refusal that came without a code

@@ -12,6 +12,12 @@ import { createSubmitText } from "./composer.ts";
 import { prepareCommandSend } from "../panes/command-sends.ts";
 import { handlePromptRequest } from "../panes/prompt.ts";
 import { commandOutcome } from "../panes/outcome.ts";
+import * as codexServer from "../approvals/codex.ts";
+import * as omoSocket from "../panes/omo-pane-socket.ts";
+import * as omoControl from "../agents/omo/omo-control.ts";
+import { inputLedger } from "../terminal/input-ledger.ts";
+import { typingLeases } from "../terminal/typing-lease.ts";
+import type { LeaseServerFrame } from "../../../packages/protocol/typing-lease.ts";
 import type { ClientMessage, HerdrPane, PanePromptResponse } from "../../../packages/protocol/protocol.ts";
 
 afterEach(() => mock.restore());
@@ -289,10 +295,94 @@ it("answers an older app's bare /resume as terminal-required without typing it",
   const url = new URL(`http://localhost/api/pane/prompt?pane_id=${target.pane_id}`);
   const shown = await (await handlePromptRequest(new Request(url), url))?.json() as PanePromptResponse;
   expect(shown.outcomes).toMatchObject([{ text: "/resume", state: "terminal-required" }]);
+  // it went neither as data nor typed: its chip claims no path
+  expect(shown.outcomes?.[0]).not.toHaveProperty("path");
   // with a session named, it is not the picker: it goes to the agent
   await submitter()(frame.pane_id, "/resume fixture-session", "/resume fixture-session", Date.now());
   expect(delivered).toHaveBeenCalledWith(target.pane_id, "/resume fixture-session", undefined, expect.any(Function), HANDED);
 });
+
+/** The reads a composer send makes of a pane before it decides how its message goes, answered for `target`. */
+function quietPane(target: HerdrPane) {
+  spyOn(client, "paneGet").mockResolvedValue(target);
+  spyOn(transcriptPaths, "paneProcessRoots").mockResolvedValue(roots);
+  spyOn(transcriptPaths, "paneTranscript").mockRejectedValue(new Error("fixture: no native binding"));
+  spyOn(transcriptPaths, "readCommandTranscript").mockResolvedValue(null);
+  spyOn(client, "sessionSnapshot").mockResolvedValue({ panes: [target], layouts: [], agents: [], workspaces: [], tabs: [], protocol: 22, version: "fixture" });
+  spyOn(client, "paneRead").mockResolvedValue({ ...target, text: "", source: "detection", format: "text", truncated: false });
+  return { typed: spyOn(client, "agentPrompt").mockResolvedValue() };
+}
+
+it("sends an OmO /efforts through its control socket, records it in the input ledger once as it goes, and names its outcome's path live", async () => {
+  const target: HerdrPane = { ...pane, pane_id: "omo-efforts-live", agent: "omo" };
+  const { typed } = quietPane(target);
+  spyOn(omoSocket, "omoPaneSocket").mockResolvedValue("/fixture/omo.sock");
+  const before = inputLedger.mark(target.pane_id);
+  let atWrite: number | null = null;
+  spyOn(omoControl, "omoControlCall").mockImplementation(async (_socket: string, request: Record<string, unknown>, mayWrite?: () => boolean) => {
+    if (request["type"] === "get_available_thinking_levels") return { success: true, data: { levels: ["off", "low", "high"] } };
+    if (mayWrite?.() === false) return "unsent";
+    atWrite = inputLedger.mark(target.pane_id);
+    return { success: true };
+  });
+  await submitter()(target.pane_id, "/efforts high", "/efforts high", Date.now());
+  expect(typed).not.toHaveBeenCalled();
+  expect([atWrite, inputLedger.mark(target.pane_id)]).toEqual([before + 1, before + 1]);
+  const url = new URL(`http://localhost/api/pane/prompt?pane_id=${target.pane_id}`);
+  const shown = await (await handlePromptRequest(new Request(url), url))?.json() as PanePromptResponse;
+  expect(shown.outcomes).toMatchObject([{ text: "/efforts high", path: "live" }]);
+});
+
+it("starts a plain Codex message at rest as a turn on the server Ovis started, records it once as it goes, and types nothing", async () => {
+  const target: HerdrPane = { ...pane, pane_id: "codex-turn-live", agent: "codex", agent_session: null };
+  const { typed } = quietPane(target);
+  spyOn(codexServer, "servedStatus").mockReturnValue({ threadId: "t1", context: null, model: null } as ReturnType<typeof codexServer.servedStatus>);
+  const before = inputLedger.mark(target.pane_id);
+  let atWrite: number | null = null;
+  spyOn(codexServer, "servedTurn").mockImplementation(async (_pane, _thread, _input, _id, mayWrite) => {
+    if (!mayWrite()) return "unsent";
+    atWrite = inputLedger.mark(target.pane_id);
+    return { turn: "started", over: Promise.resolve(true) };
+  });
+  await submitter()(target.pane_id, "hello there", "hello there", Date.now());
+  expect(typed).not.toHaveBeenCalled();
+  expect([atWrite, inputLedger.mark(target.pane_id)]).toEqual([before + 1, before + 1]);
+});
+
+for (const after of ["goes once the holder acks", "goes nowhere once its sender may no longer type"] as const) {
+  it(`holds a Codex turn at the pane's write gate while another connection holds its typing lease, and ${after}`, async () => {
+    const target: HerdrPane = { ...pane, pane_id: `codex-turn-gate-${after.length}`, agent: "codex", agent_session: null };
+    const { typed } = quietPane(target);
+    spyOn(codexServer, "servedStatus").mockReturnValue({ threadId: "t1", context: null, model: null } as ReturnType<typeof codexServer.servedStatus>);
+    const turn = spyOn(codexServer, "servedTurn").mockImplementation(async (_pane, _thread, _input, _id, mayWrite) =>
+      mayWrite() ? { turn: "started", over: Promise.resolve(true) } : "unsent");
+    const holder = `holder-${crypto.randomUUID()}`;
+    const told: LeaseServerFrame[] = [];
+    const revoked = Promise.withResolvers<void>();
+    typingLeases.request(target.pane_id, holder, (frame) => { told.push(frame); if (frame.type === "lease-revoke") revoked.resolve(); });
+    const grant = told[0];
+    if (grant?.type !== "lease-grant") throw new Error(`not granted: ${JSON.stringify(grant)}`);
+    try {
+      let allowed = true;
+      const before = inputLedger.mark(target.pane_id);
+      const sending = submitter()(target.pane_id, "hello there", "hello there", Date.now(), false, () => {
+        if (!allowed) throw new client.HerdrError("read_only", "This device can only watch.");
+      });
+      await revoked.promise;
+      // nothing went while the holder may still be typing
+      expect([turn.mock.calls.length, inputLedger.mark(target.pane_id), Bun.peek.status(sending)]).toEqual([0, before, "pending"]);
+      if (after === "goes nowhere once its sender may no longer type") allowed = false;
+      typingLeases.ack(target.pane_id, holder, grant.seq);
+      if (after === "goes once the holder acks") {
+        await sending;
+        expect([turn.mock.calls.length, inputLedger.mark(target.pane_id)]).toEqual([1, before + 1]);
+      } else {
+        await expect(sending).rejects.toMatchObject({ code: "read_only" });
+        expect([turn.mock.calls.length, typed.mock.calls.length, inputLedger.mark(target.pane_id)]).toEqual([0, 0, before]);
+      }
+    } finally { typingLeases.release(target.pane_id, holder, grant.seq); }
+  });
+}
 
 it("uses an already discovered inline skill only for the same pane identity", () => {
   commands.rememberPaneCommands(pane, "omo", [{ name: "review", description: "", source: "skill", trigger: "$",

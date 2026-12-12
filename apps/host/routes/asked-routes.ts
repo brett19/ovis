@@ -24,8 +24,8 @@ import { setRequestRoute } from "../platform/http.ts";
 import { errorResponse } from "../herdr/worded-errors.ts";
 import type { PromptRequestOptions } from "../panes/prompt-read.ts";
 import { confirmClaudeModelSwitch, handlePromptRequest } from "../panes/prompt.ts";
-import { handlePaneModelRequest, paneModelControl } from "../panes/pane-model.ts";
-import { terminalModelReason } from "../pane-models/terminal-model.ts";
+import { handlePaneModelRequest } from "../panes/pane-model.ts";
+import { paneControl, terminalModelReason } from "../pane-models/pane-control.ts";
 import { AGENT_MODELS_PATH } from "../../../packages/protocol/agent-models.ts";
 import { AGENT_MODEL_PROBE_MS } from "../panes/agent-model-probe.ts";
 import { NO_ROUTE, type RouteAnswer, type RouteRequest } from "./route-request.ts";
@@ -128,7 +128,7 @@ export async function askedRoutes(route: RouteRequest): Promise<RouteAnswer> {
   }
 
   const promptOptions = (): PromptRequestOptions => ({ serialize, codexHome: options.codexHome, claudeTranscript: (paneId) => claudeAgents.sessionOf(paneId)?.path ?? null, readOnly, openCodeStateDir: options.openCodeStateDir, openCodeState, approvals, ...(options.telemetry ? { onAnswering: (paneId: string) => options.telemetry!.answering(paneId) } : {}) });
-  const modelResponse = await handlePaneModelRequest(request, url, pathname, { control: (paneId) => paneModelControl(paneId,
+  const modelResponse = await handlePaneModelRequest(request, url, pathname, { control: (paneId) => paneControl(paneId, serialize,
     (id, label, card) => confirmClaudeModelSwitch({ paneId: id, label, card, signal: request.signal }, promptOptions())), readOnly,
     inTerminal: (paneId) => terminalModelReason(paneId) });
   if (modelResponse) return modelResponse;

@@ -1,21 +1,15 @@
 /**
  * GET and POST /api/pane/model (packages/protocol/pane-model.ts): the composer's model switch, for the panes whose agent Ovis can
- * ask and tell as data (pane-models/: ModelControl). A change names one of the choices the agent listed just before,
+ * ask and tell as data (pane-models/pane-control.ts). A change names one of the choices the agent listed just before,
  * and the answer is what the agent reports right after: nothing here guesses a value.
  */
 import { changeApplied, type PaneModelChange } from "../../../packages/protocol/pane-model.ts";
 import { ModelChangeFailed, type ModelControl } from "../pane-models/model-control.ts";
-import { terminalModelControl } from "../pane-models/terminal-model.ts";
 import { badRequest, conflictResponse, jsonResponse, readJsonObject, setRequestRoute } from "../platform/http.ts";
 import { errorResponse } from "../herdr/worded-errors.ts";
 
 // the controls a source hands this route, and the failure that becomes its 409
 export { ModelChangeFailed, type ModelControl };
-
-/** The pane's model controls, or null where its agent cannot be asked as data. */
-export async function paneModelControl(paneId: string, confirm?: Parameters<typeof terminalModelControl>[1]): Promise<ModelControl | null> {
-  return terminalModelControl(paneId, confirm);
-}
 
 /** 404: `model_in_terminal` with the reason where the agent's own terminal is the place to pick (an older client shows the words alone either way) */
 const noControl = (reason: string | null) => reason === null

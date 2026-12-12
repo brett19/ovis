@@ -1,5 +1,5 @@
 import { agentPrompt, agentStart, paneSendKeys, paneSendText } from "../herdr/client.ts";
-import { type Admission, decided, type HandOff } from "../herdr/channel.ts";
+import { type Admission, decided, type HandOff, handOver } from "../herdr/channel.ts";
 import type { WriteStamp } from "../../../packages/protocol/input-ledger.ts";
 import { ownWrite, type Pass, typingLeases, type TypingLeases } from "./typing-lease.ts";
 
@@ -150,6 +150,15 @@ export interface LedgerHandOff extends HandOff {
  */
 export function admitted<T, R = never>(paneId: string, writer: Writer, decide: () => Promise<R | undefined> | R | undefined, write: () => Promise<T>): Promise<T | R> {
   return decided(inputLedger.handOff(paneId, writer), decide, write);
+}
+
+/**
+ * A live control request into the agent `paneId` runs (a Codex server's turn or settings, an OmO control socket's
+ * command, pi's or OpenCode's own routes), told to the ledger as `writer`'s at the moment its line goes: asked right
+ * before the request is written, inside the write's admission. False, and it must not go: the gate is shut.
+ */
+export function liveRequest(paneId: string, writer: Writer): boolean {
+  return handOver(inputLedger.handOff(paneId, writer), () => true);
 }
 
 export interface SendOptions { guard?: (() => boolean) | undefined; confirm?: (() => Promise<boolean>) | undefined; automatic?: boolean | undefined }

@@ -4,7 +4,7 @@ import type { HerdrPane } from "../../../packages/protocol/protocol.ts";
 import { displayWidth, secretPrompt } from "../../../packages/protocol/secret-prompt.ts";
 import { AGENT_INPUT_DRAFT_MESSAGE, CLAUDE_FOLDED_DRAFT_MESSAGE, FALLBACK_ENTER_WITHHELD_MESSAGE, GROK_SEND_UNCONFIRMED_MESSAGE, NO_AGENT_MESSAGE, submitNotTyped } from "../../../packages/protocol/submit-outcome.ts";
 import { HerdrError, paneGet, paneProcessInfo, paneRead, paneScrollInfo, type ProcessInfo, faultOf, type HerdrFailureView } from "../herdr/client.ts";
-import { admitted, ovisWriter, promptAgent, sendKeys, sendText, type Writer } from "../terminal/input-ledger.ts";
+import { admitted, liveRequest, ovisWriter, promptAgent, sendKeys, sendText, type Writer } from "../terminal/input-ledger.ts";
 import { mirrorInput } from "../terminal/mirror-input.ts";
 import { resolveAgent, typingRoots } from "../agents/common/pane-context.ts";
 import { paneAgentOf } from "../panes/pane-agent.ts";
@@ -725,15 +725,17 @@ export function createSubmitText({ options, lastTyped, attachments, terminalAtta
         if (pane && command && route) {
           const sending = command;
           const sendingTo = pane;
-          // asked as the request's bytes leave, as herdr asks at its write: a revoked sender or a spent deadline sends nothing
+          // asked as the request's bytes leave, as herdr asks at its write: a revoked sender or a spent deadline sends
+          // nothing, and one that goes is told to the input ledger then
           const mayWrite = (): boolean => {
             try { inTime(); } catch (error) { refused = error; return false; }
-            if (!mayType()) return false;
+            if (!mayType() || !liveRequest(paneId, writer)) return false;
             bindCommandProcess(paneId, sending, seen, sendingTo);
             return true;
           };
           const viaData = await sendCommandAsData(pane, route, mayWrite, options.openCodeStateDir);
           if (viaData) {
+            sending.path = "live";
             noteSubmitted(paneId, text, recorded(command), viaData.at);
             // evidence counts only after the send it belongs to (outcome.ts)
             if (viaData.ran) noteCommandEvidence(paneId, command.id, { kind: "native", at: Math.max(Date.now(), viaData.at + 1) });
@@ -812,7 +814,7 @@ export function createSubmitText({ options, lastTyped, attachments, terminalAtta
         if (pane && agent === "codex" && !command && clearDraft === undefined && !sendAnyway && codexTakesAsData(text, sent)) {
           const viaData = await sendCodexTextAsData(pane, text, () => {
             try { inTime(); } catch (error) { refused = error; return false; }
-            return mayType();
+            return mayType() && liveRequest(paneId, writer);
           });
           if (viaData?.turn === "started") {
             noteSubmitted(paneId, text, recorded(command), viaData.at);

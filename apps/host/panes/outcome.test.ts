@@ -63,6 +63,15 @@ describe("command invocation syntax", () => {
   });
 });
 
+describe("how a command reached the agent", () => {
+  it("names a command sent as data live, and any other typed", () => {
+    expect(outcome({ ...send(), path: "live" }).path).toBe("live");
+    expect(outcome(send()).path).toBe("typed");
+    // an older app's bare /resume was never sent at all
+    expect("path" in outcome({ ...send("/resume"), withheld: true })).toBe(false);
+  });
+});
+
 describe("evidence-only command outcomes", () => {
   it("never resolves from an idle screen, a generic delta, or elapsed time", () => {
     expect(outcome(send()).state).toBe("accepted");

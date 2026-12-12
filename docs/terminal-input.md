@@ -115,6 +115,11 @@ the write was only allowed. Each sink tells the ledger itself through a hand-off
   attach opens counts when it is written; a reply or focus report the session keeps, and a write
   after it closed, count as nothing), the PTY host's stdin, Windows control, and a mirror's
   `pane.send_text`.
+- a live control request: a command or setting the chat sends as data on a channel the agent in the
+  pane serves (a Codex app server, an OmO control socket, pi's or OpenCode's own routes), once, when
+  its line is written (`liveRequest`), inside the same admission as a typed write. The agent draws
+  what such a request did, so the next output reads as another writer's. A read, and a request
+  refused before it was written, record nothing.
 
 Writers are a connection's own typing and its terminal's replies, or the server's, named for its
 source (composer, pending, card, http, agent) and the connection that asked, if any: a composer or

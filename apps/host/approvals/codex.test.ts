@@ -6,7 +6,7 @@ import type { Server, ServerWebSocket } from "bun";
 
 import { createHash, randomInt } from "node:crypto";
 import { chmodSync, symlinkSync } from "node:fs";
-import { onServedStatus, servedQuestions, servedStatus, servedTurnEnd, servedPlan, servedTurn, servedWaitsOnNone, servesCommands, servedModels, servedModelChange } from "./codex.ts";
+import { onServedStatus, servedQuestions, servedStatus, servedTurnEnd, servedPlan, servedTurn, servedWaitsOnNone, servesCommands, servedConnection } from "./codex.ts";
 import { codexAnswer, codexCard, codexDecision, launcherScript, privateChain, privateFolder, serverArgs, serverSocket, shellScript, supportsCodexServer } from "./codex-server-wire.ts";
 import { CodexServers } from "./codex-servers.ts";
 import * as rollout from "../agents/codex/codex.ts";
@@ -15,6 +15,9 @@ import { paneConversation } from "../panes/conversation.ts";
 import { parsePrompt } from "../dialogs/live.ts";
 import * as herdr from "../herdr/client.ts";
 import { ApprovalHub } from "./hub.ts";
+import { paneControl } from "../pane-models/pane-control.ts";
+import { inputLedger } from "../terminal/input-ledger.ts";
+import type { HerdrPane } from "../../../packages/protocol/protocol.ts";
 
 // a command approval recorded from Codex 0.171.0 on its own app server (`codex --remote` TUI, read-only sandbox)
 const RECORDED = JSON.parse(readFileSync(join(import.meta.dir, "..", "fixtures", "codex-app-server-approval-0.171.0.json"), "utf8")) as { id: number; method: string; params: Record<string, unknown> };
@@ -1424,7 +1427,7 @@ describe("Ovis on the pane's Codex server", () => {
     await running(codex);
     codex.send({ method: "thread/settings/updated", params: { threadId: "t1", threadSettings: { model: "gpt-5.5", effort: "high" } } });
     await read(codex);
-    const listed = servedModels("w1:p1");
+    const listed = servedConnection("w1:p1")!.modelState();
     codex.send({ id: (await request(codex, "model/list"))["id"], result: MODELS });
     expect(await listed).toEqual({
       via: "codex", models: [{ id: "gpt-6.2-sol", label: "GPT-6.2-Sol" }, { id: "gpt-5.5", label: "GPT-5.5" }],
@@ -1432,7 +1435,7 @@ describe("Ovis on the pane's Codex server", () => {
       current: { model: "gpt-5.5", effort: "high" },
     });
     // asked once per connection
-    await servedModels("w1:p1");
+    await servedConnection("w1:p1")!.modelState();
     expect(codex.received.filter((message) => message["method"] === "model/list")).toHaveLength(1);
   });
 
@@ -1443,7 +1446,7 @@ describe("Ovis on the pane's Codex server", () => {
     codex.send({ method: "thread/settings/updated", params: { threadId: "t1", threadSettings: { model: "gpt-6.2-sol", effort: "low" } } });
     idle(codex);
     await read(codex);
-    const changed = servedModelChange("w1:p1", "t1", { model: "gpt-5.5" });
+    const changed = servedConnection("w1:p1")!.changeSettings("t1", { model: "gpt-5.5" });
     const update = await request(codex, "thread/settings/update");
     expect(update["params"]).toEqual({ threadId: "t1", model: "gpt-5.5" });
     // Codex moves to the model's own default effort with it: what it reads back is shown, not what was asked
@@ -1462,32 +1465,73 @@ describe("Ovis on the pane's Codex server", () => {
     codex.refuseResume("t1");
     codex.send({ method: "thread/started", params: { thread } });
     await read(codex);
-    const listed = servedModels("w1:p1");
+    const listed = servedConnection("w1:p1")!.modelState();
     codex.send({ id: (await request(codex, "model/list"))["id"], result: MODELS });
     expect((await listed)?.current).toEqual({ model: "gpt-6.2-astra", effort: "low" });
     for (const [change, settings] of [[{ effort: "medium" }, { reasoningEffort: "medium" }], [{ model: "gpt-6.2-sol" }, { model: "gpt-6.2-sol" }]] as const) {
-      const changed = servedModelChange("w1:p1", "t1", change);
+      const changed = servedConnection("w1:p1")!.changeSettings("t1", change);
       const update = await codex.next((message) => message["method"] === "thread/settings/update" && JSON.stringify(message["params"]) === JSON.stringify({ threadId: "t1", ...change }));
       Object.assign(thread, settings);
       codex.send({ id: update["id"], result: {} });
       expect(await changed).toBe("applied");
     }
-    expect((await servedModels("w1:p1"))?.current).toEqual({ model: "gpt-6.2-sol", effort: "medium" });
+    expect((await servedConnection("w1:p1")!.modelState())?.current).toEqual({ model: "gpt-6.2-sol", effort: "medium" });
     expect(servedStatus("w1:p1")?.settings).toMatchObject({ model: "gpt-6.2-sol", effort: "medium" });
   });
 
   it("sends no change while another thread is loaded, and calls one Codex refused refused", async () => {
     const other = launched("0.171.0", ["t1", "t9"]);
     await running(other.codex);
-    expect(await servedModelChange("w1:p1", "t1", { effort: "high" })).toBe("unsent");
-    expect(await servedModelChange("w1:p1", "t2", { effort: "high" })).toBe("unsent");
+    expect(await servedConnection("w1:p1")!.changeSettings("t1", { effort: "high" })).toBe("unsent");
+    expect(await servedConnection("w1:p1")!.changeSettings("t2", { effort: "high" })).toBe("unsent");
     expect(other.codex.received.filter((message) => message["method"] === "thread/settings/update")).toEqual([]);
     other.servers.stop();
     const { codex } = launched("0.171.0", ["t1"]);
     await running(codex);
-    const refused = servedModelChange("w1:p1", "t1", { effort: "bogus" });
+    const refused = servedConnection("w1:p1")!.changeSettings("t1", { effort: "bogus" });
     codex.send({ id: (await request(codex, "thread/settings/update"))["id"], error: { code: -32600, message: "unknown variant" } });
     expect(await refused).toBe("refused");
+  });
+
+  it("asks its gate once, right before the update goes: never for a change it does not send, once for one Codex refuses or never answers", async () => {
+    const other = launched("0.171.0", ["t1", "t9"]);
+    await running(other.codex);
+    let asked = 0;
+    expect(await servedConnection("w1:p1")!.changeSettings("t1", { effort: "high" }, () => { asked++; return true; })).toBe("unsent");
+    expect(asked).toBe(0);
+    other.servers.stop();
+    for (const reply of ["refused", "lost"] as const) {
+      const { codex, servers } = launched("0.171.0", ["t1"]);
+      await running(codex);
+      let gate = 0;
+      const changing = servedConnection("w1:p1")!.changeSettings("t1", { effort: "high" }, () => { gate++; return true; });
+      const update = await request(codex, "thread/settings/update");
+      // asked before the request went, and once, while its answer is still out
+      expect([gate, Bun.peek.status(changing)]).toEqual([1, "pending"]);
+      if (reply === "refused") codex.send({ id: update["id"], error: { code: -32600, message: "unknown variant" } });
+      else codex.drop();
+      expect(await changing).toBe(reply === "refused" ? "refused" : "unknown");
+      expect(gate).toBe(1);
+      servers.stop();
+    }
+  });
+
+  it("records a model change from the chat in the pane's input ledger when its update goes, before Codex answers", async () => {
+    const { codex } = launched("0.171.0", ["t1"]);
+    await running(codex);
+    idle(codex);
+    await read(codex);
+    const pane = spyOn(herdr, "paneGet").mockResolvedValue({ pane_id: "w1:p1", terminal_id: "term-1", agent: "codex", agent_status: "idle" } as HerdrPane);
+    try {
+      const control = (await paneControl("w1:p1", (_paneId, task) => task()))!;
+      const before = inputLedger.mark("w1:p1");
+      const changing = control.change({ effort: "high" });
+      const update = await request(codex, "thread/settings/update");
+      expect(inputLedger.mark("w1:p1")).toBe(before + 1);
+      codex.send({ id: update["id"], result: {} });
+      await changing;
+      expect(inputLedger.mark("w1:p1")).toBe(before + 1);
+    } finally { pane.mockRestore(); }
   });
 
   it("leaves a server of a version not measured to the TUI and the screen", async () => {

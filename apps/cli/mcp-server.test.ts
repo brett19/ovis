@@ -19,8 +19,9 @@ const EXPECTED_PASSIVE_READ_ONLY_TOOLS = [
   "workspaces.worktrees_list",
 ];
 
-/** Host file reads wait for a grant enforced on the machine that opens the file: not tools yet. */
-const HOST_FILE_TOOLS = ["files.diff", "files.read", "files.stat"];
+/** Drive-only file tools exposed in driving mode and withheld in --read-only mode. */
+const HOST_FILE_TOOLS = ["files.stat", "files.read", "files.text"];
+const UNEXPOSED_FILE_TOOLS = ["files.diff"];
 import {
   LOOPBACK_HOST,
   MCP_SERVER_NAME,
@@ -209,20 +210,23 @@ describe("MCP JSON-RPC 2.0 handler & surface filtering", () => {
     const list = (await handler.handleMessage({ jsonrpc: "2.0", id: 2, method: "tools/list" })) as JsonRpcSuccessResponse;
     const listedTools = (list.result as { tools: Array<{ name: string; description: string; inputSchema: unknown }> }).tools;
     expect(listedTools.map((t) => t.name)).toEqual(OVIS_SDK_SURFACE.map((e) => e.name));
-    for (const absent of HOST_FILE_TOOLS) {
+    for (const present of HOST_FILE_TOOLS) {
+      expect(listedTools.some((t) => t.name === present)).toBe(true);
+    }
+    for (const absent of UNEXPOSED_FILE_TOOLS) {
       expect(listedTools.some((t) => t.name === absent)).toBe(false);
     }
 
-    // A host file read is not a tool: calling one is refused as unknown.
-    const fileBlocked = (await handler.handleMessage({
+    // files.diff is not on the surface: calling it is refused as unknown.
+    const diffBlocked = (await handler.handleMessage({
       jsonrpc: "2.0",
       id: 20,
       method: "tools/call",
-      params: { name: "files.read", arguments: { path: "/etc/passwd" } },
+      params: { name: "files.diff", arguments: { paneId: "w1:p1" } },
     })) as JsonRpcSuccessResponse;
-    const fileBlockedRes = fileBlocked.result as { isError: boolean; content: Array<{ text: string }> };
-    expect(fileBlockedRes.isError).toBe(true);
-    expect((JSON.parse(fileBlockedRes.content[0]!.text) as { error: { code: string } }).error.code).toBe("unknown_tool");
+    const diffBlockedRes = diffBlocked.result as { isError: boolean; content: Array<{ text: string }> };
+    expect(diffBlockedRes.isError).toBe(true);
+    expect((JSON.parse(diffBlockedRes.content[0]!.text) as { error: { code: string } }).error.code).toBe("unknown_tool");
 
     const call = (await handler.handleMessage({
       jsonrpc: "2.0",
@@ -255,11 +259,25 @@ describe("MCP JSON-RPC 2.0 handler & surface filtering", () => {
     expect(readOnlyHandler.tools.some((tool) => tool.name === "terminals.list")).toBe(true);
     expect(readOnlyHandler.tools.some((tool) => tool.name === "workspaces.list")).toBe(true);
     expect(readOnlyHandler.tools.some((tool) => tool.name === "usage.quotas")).toBe(false);
-    expect(readOnlyHandler.tools.some((tool) => tool.name === "files.read")).toBe(false);
+    for (const fileTool of HOST_FILE_TOOLS) {
+      expect(readOnlyHandler.tools.some((tool) => tool.name === fileTool)).toBe(false);
+    }
 
-    // --only cannot bring back a host file read, in either mode.
+    // --only cannot bring back drive-only file reads in --read-only mode, while driving mode allows them (never files.diff).
     expect(createMcpHandler({ client, readOnly: true, only: ["files.read"] }).tools).toEqual([]);
-    expect(createMcpHandler({ client, only: ["files.read"] }).tools).toEqual([]);
+    expect(createMcpHandler({ client, only: ["files.read"] }).tools.map((t) => t.name)).toEqual(["files.read"]);
+    expect(createMcpHandler({ client, only: ["files.diff"] }).tools).toEqual([]);
+
+    const fileReadBlocked = (await readOnlyHandler.handleMessage({
+      jsonrpc: "2.0",
+      id: 9,
+      method: "tools/call",
+      params: { name: "files.read", arguments: { path: "/etc/passwd" } },
+    })) as JsonRpcSuccessResponse;
+    const fileReadBlockedRes = fileReadBlocked.result as { isError: boolean; content: Array<{ text: string }> };
+    expect(fileReadBlockedRes.isError).toBe(true);
+    expect((JSON.parse(fileReadBlockedRes.content[0]!.text) as { error: { code: string } }).error.code).toBe("read_only");
+    expect(hostCalls).toBe(0);
 
     const writeBlocked = (await readOnlyHandler.handleMessage({
       jsonrpc: "2.0",

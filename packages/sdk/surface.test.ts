@@ -1,9 +1,11 @@
 import { describe, expect, it } from "bun:test";
 import {
+  DEFAULT_MAX_FILE_READ_BYTES,
   OVIS_SDK_SURFACE,
   type OvisTransport,
   type OvisWebSocketLike,
   createOvisClient,
+  encodeBase64,
   getSurfaceEntry,
   invokeSurface,
   listSurfaceEntries,
@@ -116,8 +118,15 @@ describe("OVIS_SDK_SURFACE and invokeSurface", () => {
     // Handoff tools belong to Part B and must not be registered in Part C.
     expect(getSurfaceEntry("agents.open_in_terminal")).toBeUndefined();
     expect(getSurfaceEntry("agents.release_handoff")).toBeUndefined();
-    // Host file reads wait for a grant enforced on the machine that opens the file: not tools yet.
-    for (const name of ["files.read", "files.stat", "files.diff"]) expect(getSurfaceEntry(name)).toBeUndefined();
+    // files.stat / files.read / files.text are registered as drive-only reads (matching /api/fs/*); files.diff stays off the surface.
+    for (const name of ["files.stat", "files.read", "files.text"]) {
+      const entry = getSurfaceEntry(name);
+      expect(entry).toBeDefined();
+      expect(entry?.category).toBe("files");
+      expect(entry?.access).toBe("read");
+      expect(entry?.readOnly).toBe(false);
+    }
+    expect(getSurfaceEntry("files.diff")).toBeUndefined();
   });
 
   it("withholds side-effecting reads, verifySourceBoot, and operate FAP links in readOnly mode", async () => {
@@ -149,6 +158,9 @@ describe("OVIS_SDK_SURFACE and invokeSurface", () => {
       ["agents.models", { harness: "codex" }],
       ["agents.config_get", { threadId: "th-1" }],
       ["agents.sessions", { harness: "codex" }],
+      ["files.stat", { path: "/repo/a.ts" }],
+      ["files.read", { path: "/repo/a.ts" }],
+      ["files.text", { paneId: "w1:p1", path: "a.ts" }],
       ["usage.quotas", {}],
       ["usage.accounts", {}],
     ];
@@ -227,6 +239,12 @@ describe("OVIS_SDK_SURFACE and invokeSurface", () => {
       kind: "usage",
       code: "invalid_arguments",
     });
+    for (const badMaxBytes of [0, -1, 1.5, DEFAULT_MAX_FILE_READ_BYTES + 1]) {
+      await expect(invokeSurface(client, "files.read", { path: "/repo/a.ts", maxBytes: badMaxBytes })).rejects.toMatchObject({
+        kind: "usage",
+        code: "invalid_arguments",
+      });
+    }
 
     // Inherited prototype properties are ignored (treated as missing).
     const inherited = Object.create({ paneId: "w1:p1", text: "hi" }) as Record<string, unknown>;
@@ -305,6 +323,130 @@ describe("OVIS_SDK_SURFACE and invokeSurface", () => {
 
     const usageAccounts = await invokeSurface(client, "usage.accounts", {});
     expect(usageAccounts).toEqual({ accounts: [], removed: [] });
+  });
+
+  it("dispatches files.stat, files.read, and files.text locally and by machineId with strict UTF-8 / base64 decoding", async () => {
+    const seenPaths: string[] = [];
+    const utf8Text = "hello 안녕 🌍\n";
+    const nulBytes = new Uint8Array([0x61, 0x00, 0x62]);
+    const midUtf8Bytes = new TextEncoder().encode("한글").subarray(0, 2);
+    const invalidUtf8Bytes = new Uint8Array([0xff, 0xfe, 0x80]);
+    const bomBytes = new Uint8Array([0xef, 0xbb, 0xbf, 0x68, 0x69]);
+
+    const transport: OvisTransport = {
+      async fetch(path) {
+        seenPaths.push(path);
+        if (path.includes("/fs/stat")) {
+          return new Response(
+            JSON.stringify({
+              path: "/repo/notes.txt",
+              name: "notes.txt",
+              size: 16,
+              modified: "2026-12-12T00:00:00Z",
+              mime: "text/plain",
+              kind: "text",
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (path.includes("/fs/text")) {
+          return new Response(
+            JSON.stringify({
+              path: "/repo/notes.txt",
+              text: utf8Text,
+              revision: "b".repeat(64),
+              line_endings: "lf",
+              size: new TextEncoder().encode(utf8Text).byteLength,
+              modified: "2026-12-12T00:00:00Z",
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (path.includes("nul.bin")) {
+          return new Response(nulBytes, { status: 200, headers: { "content-type": "application/octet-stream" } });
+        }
+        if (path.includes("mid-utf8.bin")) {
+          return new Response(midUtf8Bytes, { status: 200, headers: { "content-type": "text/plain; charset=utf-8" } });
+        }
+        if (path.includes("invalid-utf8.bin")) {
+          return new Response(invalidUtf8Bytes, { status: 200, headers: { "content-type": "text/plain" } });
+        }
+        if (path.includes("bom.txt")) {
+          return new Response(bomBytes, { status: 200, headers: { "content-type": "text/plain; charset=utf-8" } });
+        }
+        return new Response(utf8Text, { status: 200, headers: { "content-type": "text/plain; charset=utf-8" } });
+      },
+      openSocket() {
+        const ws = new StubFapSocket();
+        queueMicrotask(() => ws.open());
+        return ws;
+      },
+    };
+
+    await using client = createOvisClient({ transport });
+
+    const localStat = await invokeSurface(client, "files.stat", { path: "notes.txt", paneId: "w1:p1" });
+    expect(localStat).toMatchObject({ name: "notes.txt", kind: "text" });
+    const remoteStat = await invokeSurface(client, "files.stat", { machineId: "pc-b", path: "/repo/notes.txt" });
+    expect(remoteStat).toMatchObject({ name: "notes.txt" });
+
+    const localText = await invokeSurface(client, "files.text", { paneId: "w1:p1", path: "notes.txt" });
+    expect(localText).toMatchObject({ path: "/repo/notes.txt", text: utf8Text, line_endings: "lf" });
+    const remoteText = await invokeSurface(client, "files.text", { machineId: "pc-b", paneId: "w2:p2", path: "notes.txt" });
+    expect(remoteText).toMatchObject({ path: "/repo/notes.txt", text: utf8Text });
+
+    const utf8Read = await invokeSurface(client, "files.read", { path: "notes.txt", paneId: "w1:p1", maxBytes: 1024 });
+    expect(utf8Read).toEqual({
+      path: "notes.txt",
+      contentType: "text/plain; charset=utf-8",
+      size: new TextEncoder().encode(utf8Text).byteLength,
+      encoding: "utf8",
+      content: utf8Text,
+    });
+
+    const nulRead = await invokeSurface(client, "files.read", { machineId: "pc-b", path: "/bin/nul.bin" });
+    expect(nulRead).toEqual({
+      path: "/bin/nul.bin",
+      contentType: "application/octet-stream",
+      size: nulBytes.byteLength,
+      encoding: "base64",
+      content: encodeBase64(nulBytes),
+    });
+
+    const midRead = await invokeSurface(client, "files.read", { path: "/tmp/mid-utf8.bin" });
+    expect(midRead).toEqual({
+      path: "/tmp/mid-utf8.bin",
+      contentType: "text/plain; charset=utf-8",
+      size: midUtf8Bytes.byteLength,
+      encoding: "base64",
+      content: encodeBase64(midUtf8Bytes),
+    });
+
+    const invalidRead = await invokeSurface(client, "files.read", { path: "/tmp/invalid-utf8.bin" });
+    expect(invalidRead).toEqual({
+      path: "/tmp/invalid-utf8.bin",
+      contentType: "text/plain",
+      size: invalidUtf8Bytes.byteLength,
+      encoding: "base64",
+      content: encodeBase64(invalidUtf8Bytes),
+    });
+
+    // A leading UTF-8 BOM stays in the decoded text, so the bytes round-trip.
+    const bomRead = await invokeSurface(client, "files.read", { path: "/tmp/bom.txt" }) as { size: number; encoding: string; content: string };
+    expect(bomRead).toMatchObject({ size: bomBytes.byteLength, encoding: "utf8" });
+    expect(new TextEncoder().encode(bomRead.content)).toEqual(bomBytes);
+
+    expect(seenPaths).toEqual([
+      "/api/fs/stat?path=notes.txt&pane_id=w1%3Ap1",
+      "/api/machines/pc-b/fs/stat?path=%2Frepo%2Fnotes.txt",
+      "/api/fs/text?pane_id=w1%3Ap1&path=notes.txt",
+      "/api/machines/pc-b/fs/text?pane_id=w2%3Ap2&path=notes.txt",
+      "/api/fs/file?path=notes.txt&pane_id=w1%3Ap1",
+      "/api/machines/pc-b/fs/file?path=%2Fbin%2Fnul.bin",
+      "/api/fs/file?path=%2Ftmp%2Fmid-utf8.bin",
+      "/api/fs/file?path=%2Ftmp%2Finvalid-utf8.bin",
+      "/api/fs/file?path=%2Ftmp%2Fbom.txt",
+    ]);
   });
 
   it("refuses read-only agent calls on a client with no read-mode link instead of using its operate link", async () => {

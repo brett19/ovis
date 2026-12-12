@@ -2,6 +2,9 @@ import type { PaneModelState } from "../../../packages/protocol/pane-model.ts";
 
 export type ModelChange = { model: string } | { effort: string };
 
+/** Asked right before a change's request goes, where it reaches the agent: false, and nothing goes (pane-control.ts). */
+export type MayWrite = () => boolean;
+
 /** A change the agent did not take, or that may not have reached it; `message` is the user's to read. */
 export class ModelChangeFailed extends Error {
   constructor(message: string) {
@@ -19,7 +22,7 @@ export interface CommandRefusal {
 
 /**
  * One pane's model and reasoning effort, asked and told as data on the path that reaches its agent beside its terminal
- * TUI (terminal-model.ts). `read` is null once the agent offers nothing; `change` throws ModelChangeFailed, and what
+ * TUI (pane-control.ts). `read` is null once the agent offers nothing; `change` throws ModelChangeFailed, and what
  * `read` answers after it is the agent's word.
  */
 export interface ModelControl {

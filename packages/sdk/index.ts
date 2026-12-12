@@ -336,6 +336,7 @@ export {
   type FileReadOptions,
   type FileReadResult,
   type FileStatOptions,
+  type FileTextOptions,
   type FilesApi,
   type SearchConversationOptions,
   type UploadImageOptions,
@@ -406,7 +407,7 @@ export type {
 } from "../fap-link/link.ts";
 export type { FapSocketPath, SocketHello } from "../fap-link/socket.ts";
 export type { ConversationSearchResponse } from "../protocol/conversation-search.ts";
-export type { FileInfo } from "../protocol/files.ts";
+export type { EditableText, FileInfo } from "../protocol/files.ts";
 export type { Machine, MachineRoster } from "../protocol/machines.ts";
 export type { PaneDirection, PaneResized, PaneSplit, SplitPaneDirection } from "../protocol/pane-layout.ts";
 export type { HerdrPane, HerdrWorkspace, SessionSnapshot } from "../protocol/protocol.ts";

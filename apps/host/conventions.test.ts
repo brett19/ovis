@@ -290,6 +290,7 @@ describe("herdr socket", () => {
     [within(hc, "core-socket.ts")]: "a liveness probe of herdr-core's socket, not herdr's: connects and closes, sends nothing",
     [`${host}/services/machines/runtime-move-lock.ts`]: "the herdr-core move's own lock socket, not herdr's: asks which Ovis server holds it",
     [`${host}/agents/omo/omo-control.ts`]: "OmO's own terminal-control socket, the one the pane's OmO process listens on, not herdr's: one request per connection",
+    [`${host}/pane-models/pi-model.ts`]: "Ovis's pi extension's own socket in the pane's pi process, not herdr's: one model change per connection, told to the ledger once connected",
   };
 
   it(`opens herdr's socket only in ${host}/herdr/legacy/socket.ts`, () => {

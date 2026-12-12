@@ -1,3 +1,5 @@
+import { DEFAULT_MAX_FILE_READ_BYTES } from "./files.ts";
+
 export type SurfaceCategory = "machines" | "agents" | "terminals" | "workspaces" | "files" | "usage";
 export type SurfaceAccess = "read" | "write";
 
@@ -696,6 +698,63 @@ export const OVIS_SDK_SURFACE: readonly OvisSurfaceEntry[] = [
   },
 
   // files.*
+  {
+    name: "files.stat",
+    category: "files",
+    access: "read",
+    readOnly: false,
+    description: "Inspect metadata for a host file via /api/fs/stat.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ...MACHINE_ID_PROP,
+        path: { type: "string", description: "Absolute path or pane-relative file path." },
+        paneId: { type: "string", description: "Optional pane id used to resolve relative paths." },
+      },
+      required: ["path"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "files.read",
+    category: "files",
+    access: "read",
+    readOnly: false,
+    description: "Read a host file via /api/fs/file with bounded size and UTF-8 or base64 encoding.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ...MACHINE_ID_PROP,
+        path: { type: "string", description: "Absolute path or pane-relative file path." },
+        paneId: { type: "string", description: "Optional pane id used to resolve relative paths." },
+        maxBytes: {
+          type: "integer",
+          minimum: 1,
+          maximum: DEFAULT_MAX_FILE_READ_BYTES,
+          description: `Maximum bytes to read (default and ceiling: ${DEFAULT_MAX_FILE_READ_BYTES}).`,
+        },
+      },
+      required: ["path"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "files.text",
+    category: "files",
+    access: "read",
+    readOnly: false,
+    description: "Read an editable UTF-8 text file within a pane folder via /api/fs/text.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ...MACHINE_ID_PROP,
+        paneId: { type: "string", description: "Pane id whose folder bounds editable text reads." },
+        path: { type: "string", description: "File path inside the pane folder." },
+      },
+      required: ["paneId", "path"],
+      additionalProperties: false,
+    },
+  },
   {
     name: "files.search_conversation",
     category: "files",

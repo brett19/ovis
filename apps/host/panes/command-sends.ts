@@ -49,8 +49,6 @@ type PaneCommandSend = CommandSend & {
     replaced?: true;
   };
   sessionChange?: { readonly terminalId: string; identity?: string };
-  /** an older app's bare `/resume` (olderAppResume): recorded as terminal-required and never typed */
-  readonly withheld?: true;
 };
 /** What the chat last sent to each pane: Claude Code puts that text back in its input box when the send is cancelled right after it. */
 export const chatSent = new Map<string, { text: string; commands: PaneCommandSend[]; reservations: CommandReservations }>();

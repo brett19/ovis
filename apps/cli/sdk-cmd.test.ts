@@ -186,6 +186,10 @@ describe("ovis sdk CLI", () => {
     expect(allJson.code).toBe(0);
     const parsedAll = JSON.parse(allJson.stdout) as Array<{ name: string; access: string }>;
     expect(parsedAll.length).toBe(OVIS_SDK_SURFACE.length);
+    for (const name of ["files.stat", "files.read", "files.text"]) {
+      expect(parsedAll.some((entry) => entry.name === name)).toBe(true);
+    }
+    expect(parsedAll.some((entry) => entry.name === "files.diff")).toBe(false);
 
     const readJson = await runCaptured(["list", "--read-only", "--json"]);
     expect(readJson.code).toBe(0);
@@ -201,6 +205,8 @@ describe("ovis sdk CLI", () => {
     expect(table.stdout).not.toContain("terminals.send");
     expect(table.stdout).not.toContain("usage.quotas");
     expect(table.stdout).not.toContain("files.read");
+    expect(table.stdout).not.toContain("files.stat");
+    expect(table.stdout).not.toContain("files.text");
   });
 
   it("describes an existing tool and reports structured OvisError for unknown tools", async () => {
@@ -217,6 +223,20 @@ describe("ovis sdk CLI", () => {
     const descWithheld = await runCaptured(["describe", "usage.quotas"]);
     expect(descWithheld.code).toBe(0);
     expect(descWithheld.stdout).toContain("Read-only:   false");
+
+    const descFileRead = await runCaptured(["describe", "files.read"]);
+    expect(descFileRead.code).toBe(0);
+    expect(descFileRead.stdout).toContain("Name:        files.read");
+    expect(descFileRead.stdout).toContain("Read-only:   false");
+    expect(descFileRead.stdout).toContain('"maxBytes"');
+
+    const descFileStat = await runCaptured(["describe", "files.stat"]);
+    expect(descFileStat.code).toBe(0);
+    expect(descFileStat.stdout).toContain("Read-only:   false");
+
+    const descFileText = await runCaptured(["describe", "files.text"]);
+    expect(descFileText.code).toBe(0);
+    expect(descFileText.stdout).toContain("Read-only:   false");
 
     const descJson = await runCaptured(["describe", "terminals.send", "--json"]);
     expect(descJson.code).toBe(0);
@@ -342,6 +362,15 @@ describe("ovis sdk CLI", () => {
     const err = JSON.parse(blocked.stderr) as { error: { kind: string; code: string } };
     expect(err.error.kind).toBe("forbidden");
     expect(err.error.code).toBe("read_only");
+
+    const fileReadBlocked = await runCaptured(
+      ["call", "files.read", "--path", "/repo/a.ts", "--read-only"],
+      { createClient },
+    );
+    expect(fileReadBlocked.code).toBe(1);
+    expect(fetched).toBe(0);
+    expect(closed).toBe(2);
+    expect(JSON.parse(fileReadBlocked.stderr)).toMatchObject({ error: { kind: "forbidden", code: "read_only" } });
   });
 
   it("rejects flag swallowing, conflicting --read-only switches, prototype pollution, and secret leaks in errors", async () => {

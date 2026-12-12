@@ -73,6 +73,8 @@ export interface CommandOutcome {
   note?: string;
   /** the skills the agent did not attach, so the command went as plain text: the chip names them in the user's language */
   unattached_skills?: string[];
+  /** how the command reached the agent: as data on a channel of its own (`live`) or typed into its terminal (`typed`); absent from a bridge older than it */
+  path?: "live" | "typed";
   /** when the outcome was created (ISO time) */
   created_at: string;
   /** when the outcome last changed (ISO time) */
