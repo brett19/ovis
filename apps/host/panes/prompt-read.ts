@@ -3,7 +3,7 @@ import type { HerdrPane, InteractivePrompt, SessionSnapshot } from "../../../pac
 import { labelledAgent } from "../../../packages/protocol/supported-agents.ts";
 import { ompTranscriptPath, paneRunsOmo } from "./transcript-paths.ts";
 import { ConversationNotStarted } from "../agents/common/conversation-shared.ts";
-import { codexTranscriptPath, paneCodexHomePlaced, paneCodexReportedKey, unansweredCodexQuestions } from "../agents/codex/codex.ts";
+import { codexTranscriptPath, paneCodexHomePlaced, unansweredCodexQuestions } from "../agents/codex/codex.ts";
 import { HerdrError, paneRead, paneScrollInfo } from "../herdr/client.ts";
 import { admitted, ovisWriter, sendKeys } from "../terminal/input-ledger.ts";
 import { piTranscriptPath } from "../agents/pi/pi.ts";
@@ -647,12 +647,13 @@ export async function readKnownPrompt(
   }
   if (count === 0 || !pane.cwd) return { prompt, screen, inputUnverified, ...(settled ? { settled } : {}) };
   let rollout = queueRollouts.get(paneId);
-  // the pane id alone names no store: a path stands only for the same Codex processes the runtime reports, never for
-  // one only the kernel shows (another may have come to the front since), nor for whatever comes after it
-  const processes = await paneCodexReportedKey(paneId);
-  if (!rollout || Date.now() - rollout.at > QUEUE_ROLLOUT_MS || processes === "" || rollout.processes !== processes) {
+  if (!rollout || Date.now() - rollout.at > QUEUE_ROLLOUT_MS) {
     const store = await paneCodexHomePlaced(paneId, codexHome);
-    rollout = { path: (await codexTranscriptPath(paneId, pane.cwd, store.home, undefined, !store.placed, store.placed && !codexHome))?.path ?? null, at: Date.now(), processes };
+    const made = { reported: false };
+    const path = (await codexTranscriptPath(paneId, pane.cwd, store.home, undefined, !store.placed, store.placed && !codexHome, undefined, made))?.path ?? null;
+    // only an answer from a Codex the runtime reports stands for the next reads: one only the kernel shows (#6551), or
+    // none, is resolved again on each (kept here, already stale, for openQueuedQuestion alone)
+    rollout = { path, at: made.reported ? Date.now() : -Infinity };
     queueRollouts.set(paneId, rollout);
     if (queueRollouts.size > 64) queueRollouts.delete(queueRollouts.keys().next().value!);
   }

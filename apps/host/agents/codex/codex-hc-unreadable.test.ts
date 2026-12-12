@@ -220,16 +220,19 @@ describe.skipIf(process.platform !== "linux" || process.getuid?.() === 0)("a pan
   let listener: ReturnType<typeof Bun.listen>;
   let shellPid: number;
   let screen: string;
-  /** what `pane.process_info` names in front of the shell (none, as recorded), and how often it was asked */
+  /** what `pane.process_info` names in front of the shell (none, as recorded), after `replies` (one per ask) ran out */
   let reported: { pid: number; argv: string[] }[];
-  let processReads: number;
+  let replies: { pid: number; argv: string[] }[][];
+  /** how many conversations were resolved (each asks `agent.get` once) */
+  let resolutions: number;
   const before = { socket: process.env["HERDR_SOCKET"], home: process.env["CODEX_HOME"] };
 
   beforeEach(() => {
     started = [];
     screen = recorded.screen.text;
     reported = [];
-    processReads = 0;
+    replies = [];
+    resolutions = 0;
     writeFileSync(join(root, "stand-in.ts"), standIn);
     writeFileSync(join(root, "loader.ts"), loader);
     const socket = join(root, "herdr.sock");
@@ -243,8 +246,8 @@ describe.skipIf(process.platform !== "linux" || process.getuid?.() === 0)("a pan
           client.data.buffer += chunk.toString();
           if (!client.data.buffer.includes("\n")) return;
           const { id, method } = JSON.parse(client.data.buffer) as { id: string; method: string };
-          if (method === "pane.process_info") processReads += 1;
-          const result = method === "pane.process_info" ? { process_info: { pane_id: root, shell_pid: shellPid, foreground_process_group_id: null, foreground_processes: reported } }
+          if (method === "agent.get") resolutions += 1;
+          const result = method === "pane.process_info" ? { process_info: { pane_id: root, shell_pid: shellPid, foreground_process_group_id: null, foreground_processes: replies.shift() ?? reported } }
             : method === "agent.get" ? { agent: { cwd: root } }
             : method === "pane.get" ? { pane: { pane_id: root, cwd: root } }
             : method === "pane.read" ? { read: { text: screen } }
@@ -409,7 +412,7 @@ describe.skipIf(process.platform !== "linux" || process.getuid?.() === 0)("a pan
    * A Codex only the kernel shows in front, its question "Which split?" left unanswered in the default store, whose
    * collapsed queue a first read shows; returns the other store, whose rollout asks "Which seed?" in the same way.
    */
-  async function queueOfRecoveredCodex(): Promise<{ elsewhere: string; seed: string }> {
+  async function queueOfRecoveredCodex(front: "codex" | null = "codex"): Promise<{ elsewhere: string; seed: string }> {
     const ask = (call: string, title: string) => JSON.stringify({ type: "response_item", payload: { type: "function_call", name: "request_user_input_async",
       call_id: call, arguments: JSON.stringify({ questions: [{ title, options: ["train", "test"] }] }) } });
     await loaded(home, [storeRollout(home, `${recorded.rollouts.w80.trimEnd()}\n${ask("call_1", "Which split?")}\n`)]);
@@ -417,9 +420,28 @@ describe.skipIf(process.platform !== "linux" || process.getuid?.() === 0)("a pan
     const seed = storeRollout(elsewhere, `${recorded.rollouts.wpane.trimEnd()}\n${ask("call_2", "Which seed?")}\n`);
     // the collapsed queue shows only a count, the same for both
     screen = recorded.screen.text.replace("› Ask Codex to do anything", "• Queued follow-up inputs\n  ? 1 question · 8s\n    alt+↑ to answer\n› Ask Codex to do anything");
-    await paneRunning("codex");
-    expect((await readKnownPrompt(root, { cwd: root }, "codex")).prompt).toMatchObject({ queued: "collapsed", question: "Which split?" });
+    await paneRunning(front);
+    if (front !== null) expect((await readKnownPrompt(root, { cwd: root }, "codex")).prompt).toMatchObject({ queued: "collapsed", question: "Which split?" });
     return { elsewhere, seed };
+  }
+
+  /**
+   * A Codex the runtime reports, on `store` and the conversation `rollout` (its environment names its store, and it
+   * holds its rollout open); returns what `pane.process_info` names for it.
+   */
+  function reportedCodex(store: string, rollout: string): { pid: number; argv: string[] }[] {
+    const held = openSync(rollout, "r");
+    const other = Bun.spawn(["/bin/sleep", "600"], { env: { ...process.env, CODEX_HOME: store }, stdin: held, stdout: "ignore", stderr: "ignore" });
+    closeSync(held);
+    started.push(other.pid);
+    return [{ pid: other.pid, argv: [join(root, "codex"), "600"] }];
+  }
+
+  /** The collapsed queue's question a read of the pane shows, and how many conversations that read resolved. */
+  async function queuedRead(): Promise<{ question: string | undefined; resolved: number }> {
+    const before = resolutions;
+    const { prompt } = await readKnownPrompt(root, { cwd: root }, "codex");
+    return { question: prompt?.question, resolved: resolutions - before };
   }
 
   it("gives a collapsed queue no question of an earlier Codex of the pane once one on another store is in front", async () => {
@@ -431,19 +453,36 @@ describe.skipIf(process.platform !== "linux" || process.getuid?.() === 0)("a pan
   it("gives a Codex the runtime reports no question of an earlier one only the kernel showed, and keeps its own lookup", async () => {
     const { elsewhere, seed } = await queueOfRecoveredCodex();
     // within the lookup's 15 seconds, a Codex the runtime reports comes to the front, on its own store and conversation
-    // (its environment names its store, and it holds its rollout open)
-    const held = openSync(seed, "r");
-    const other = Bun.spawn(["/bin/sleep", "600"], { env: { ...process.env, CODEX_HOME: elsewhere }, stdin: held, stdout: "ignore", stderr: "ignore" });
-    closeSync(held);
-    started.push(other.pid);
-    reported = [{ pid: other.pid, argv: [join(root, "codex"), "600"] }];
-    let reads = processReads;
-    expect((await readKnownPrompt(root, { cwd: root }, "codex")).prompt).toMatchObject({ queued: "collapsed", question: "Which seed?" });
-    const resolving = processReads - reads;
+    reported = reportedCodex(elsewhere, seed);
+    expect(await queuedRead()).toEqual({ question: "Which seed?", resolved: 1 });
     // the same Codex still in front: its conversation, as resolved a moment ago, without resolving it again
-    reads = processReads;
-    expect((await readKnownPrompt(root, { cwd: root }, "codex")).prompt).toMatchObject({ queued: "collapsed", question: "Which seed?" });
-    expect(processReads - reads).toBeLessThan(resolving);
+    expect(await queuedRead()).toEqual({ question: "Which seed?", resolved: 0 });
+  }, 30_000);
+
+  it("gives a Codex the runtime reports no question of one only the kernel showed while a read sampled it once", async () => {
+    const { elsewhere, seed } = await queueOfRecoveredCodex();
+    // the runtime names B for the read's first ask alone; the store, the conversation and every check after it find the
+    // hidden Codex still in front
+    const b = reportedCodex(elsewhere, seed);
+    replies = [b];
+    await readKnownPrompt(root, { cwd: root }, "codex");
+    // B again within the lookup's 15 seconds, reported throughout
+    reported = b;
+    expect((await queuedRead()).question).toBe("Which seed?");
+  }, 30_000);
+
+  it("resolves a hidden Codex's queue on every read", async () => {
+    await queueOfRecoveredCodex();
+    expect(await queuedRead()).toEqual({ question: "Which split?", resolved: 1 });
+    expect(await queuedRead()).toEqual({ question: "Which split?", resolved: 1 });
+  }, 30_000);
+
+  it("keeps no lookup that found no Codex in front, for one the runtime reports to come after it", async () => {
+    const { elsewhere, seed } = await queueOfRecoveredCodex(null);
+    expect(await queuedRead()).toEqual({ question: undefined, resolved: 1 });
+    expect(await queuedRead()).toEqual({ question: undefined, resolved: 1 });
+    reported = reportedCodex(elsewhere, seed);
+    expect(await queuedRead()).toEqual({ question: "Which seed?", resolved: 1 });
   }, 30_000);
 
   it("takes no store an earlier read of the same pid and arguments named, only the one it holds", async () => {

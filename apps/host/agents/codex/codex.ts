@@ -47,16 +47,6 @@ export async function paneCodexHomePlaced(paneId: string, configured?: string, k
   return { home: defaultCodexHome(), placed: false };
 }
 
-/**
- * The key of the Codex processes the runtime reports in the pane now (codexProcessesOf), or "" when it reports none:
- * none in front, one only the kernel shows (#6551), or no read at all. An empty key matches no earlier read's, as the
- * store and conversation of such a Codex are proven on each read (codexTranscriptPath).
- */
-export async function paneCodexReportedKey(paneId: string): Promise<string> {
-  const now = await codexProcessesOf(paneId).catch(() => null);
-  return now === null || now.list[0]?.unreadable !== undefined ? "" : now.key;
-}
-
 /** The thread a rollout file's name carries (ROLLOUT_NAME), in lower case, or null for another name. */
 export function rolloutThread(path: string): string | null {
   return ROLLOUT_NAME.exec(nodePath.basename(path))?.[1]?.toLowerCase() ?? null;
@@ -1160,12 +1150,14 @@ export type CodexTranscript = { path: string; how: "served" | "held" | "inferred
  * all of them (loadedConversation).
  *
  * A Codex only the kernel shows (ttyForegroundCodex, #6551) holds its answer only while the same process stays in front
- * on the store it was proven to hold: both are read again once its conversation was chosen.
+ * on the store it was proven to hold: both are read again once its conversation was chosen. `made.reported` tells whether
+ * the answer came from Codex processes the runtime reports: false for one only the kernel shows, or for none at all.
  */
 export async function codexTranscriptPath(paneId: string, cwd: string, home = defaultCodexHome(), panes?: HerdrPane[], homeUnplaced = false, homeFromEarlierRead = false,
-  proofs?: Map<string, string>): Promise<CodexTranscript | null> {
+  proofs?: Map<string, string>, made?: { reported: boolean }): Promise<CodexTranscript | null> {
   const read = { processes: "" };
   const found = await weighedTranscriptPath(paneId, cwd, home, panes, homeUnplaced, homeFromEarlierRead, proofs, read);
+  if (made !== undefined) made.reported = read.processes !== "" && !read.processes.startsWith(UNREADABLE_KEY);
   if (found === null || !read.processes.startsWith(UNREADABLE_KEY)) return found;
   const now = await codexProcessesOf(paneId).catch(() => null);
   const first = now?.list[0];
