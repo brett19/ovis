@@ -829,7 +829,7 @@ describe("Ovis on the pane's Codex server", () => {
    * another runs. Proven non-acceptance after the write: held, never typed, never uncertain. Any other error stays
    * unknown: it does not say the input was not taken.
    */
-  it.each([
+  it.each<[string, string, "changed" | "unknown"]>([
     ["another turn runs now", "expected active turn id `turn` but found `turn-b`", "changed"],
     ["no turn runs now", "no active turn to steer", "changed"],
     ["an error that proves nothing", "failed to steer turn: internal", "unknown"],
@@ -979,7 +979,7 @@ describe("Ovis on the pane's Codex server", () => {
 
     // another thread loaded: the TUI may show it, so the thread the message is for is no longer proven and it is held;
     // a sender that may no longer write leaves that thread proven, and the message is typed as before
-    it.each([["another thread is loaded", "changed"], ["the sender may no longer write", "unsent"]])("sends nothing when %s", async (scenario, outcome) => {
+    it.each<[string, "changed" | "unsent"]>([["another thread is loaded", "changed"], ["the sender may no longer write", "unsent"]])("sends nothing when %s", async (scenario, outcome) => {
       const codex = await atRest(scenario === "another thread is loaded" ? [THREAD, "other"] : [THREAD]);
       const sent = send(() => scenario !== "the sender may no longer write");
       expect(await sent).toBe(outcome);
