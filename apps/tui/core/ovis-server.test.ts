@@ -75,19 +75,4 @@ describe("the screen's door to the Ovis server", () => {
     const done = ovisServer("http://127.0.0.1:5", async () => Response.json({ workspace_id: "w2", pane_id: "p2", path: "/p", branch: "worktree/a", already_open: false }));
     expect(await done.createWorktree("w1", "worktree/a")).toEqual({ ok: true, value: { workspace: "w2", pane: "p2", path: "/p" } });
   });
-
-  it("tells a write gate that never answered (the request timed out) from no server at all, and reads an admission's ticket and life", async () => {
-    const stalled = ovisServer("http://127.0.0.1:5", async () => { throw new DOMException("The operation timed out.", "TimeoutError"); });
-    const refused = ovisServer("http://127.0.0.1:5", async () => { throw new TypeError("Unable to connect. Is the computer able to access the url?"); });
-    expect([(await stalled.admitWrite("t1", "c1", "s1")), (await refused.admitWrite("t1", "c1", "s1"))]).toEqual([
-      { ok: false, code: "no_answer", message: "http://127.0.0.1:5" }, { ok: false, code: "no_server", message: "http://127.0.0.1:5" },
-    ]);
-    const asked: unknown[] = [];
-    const gate = ovisServer("http://127.0.0.1:5", async (url, init) => {
-      asked.push([new URL(url).pathname, typeof init.body === "string" ? JSON.parse(init.body) : init.body]);
-      return new URL(url).pathname === "/api/screen/write" ? Response.json({ ticket: "k1", ttl_ms: 2_000 }) : Response.json({ ok: true });
-    });
-    expect([await gate.admitWrite("t1", "c1", "s1"), await gate.written("k1", "c1", "s1", "handed")]).toEqual([{ ok: true, value: { ticket: "k1", ttlMs: 2_000 } }, { ok: true, value: true }]);
-    expect(asked).toEqual([["/api/screen/write", { terminal: "t1", core: "c1", screen: "s1" }], ["/api/screen/written", { ticket: "k1", core: "c1", screen: "s1", outcome: "handed" }]]);
-  });
 });

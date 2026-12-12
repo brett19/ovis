@@ -744,27 +744,6 @@ describe("pane writes", () => {
     fail(stale, `These files no longer keep that many untold writes: set their count in UNTOLD in ${host}/conventions.test.ts.`);
   });
 
-  /**
-   * Where an Ovis TUI's input reaches its hc channel: bytes, automatic replies, focus reports (a program in mode 1004
-   * reads them as `ESC [ I` and `ESC [ O`) and the take's size. Only the TUI's write gate applies them
-   * (core/write-gate.ts `apply`), each under an admission this server's ledger names (terminal/screen-writes.ts).
-   */
-  const TUI_SINK = /\bchannel[!?]*\.(?:write|writeAutomatic|focus|resize)\s*\(/;
-  const TUI_GATE = `${tui}/core/write-gate.ts`;
-  const ungatedTuiSinks = (files: readonly string[], source: (file: string) => string): string[] => files
-    .filter((file) => file !== TUI_GATE)
-    .flatMap((file) => matchesIn(file, source(file), TUI_SINK))
-    .map((use) => use.at);
-
-  it("hands the Ovis TUI's input to a pane only through its write gate", () => {
-    const tuiCode = ofRoles([tui], "**/*.ts").filter((file) => !isTestCode(file));
-    expect(tuiCode).toContain(TUI_GATE);
-    fail(ungatedTuiSinks(tuiCode, read), `The Ovis TUI types into its own hc channel, which this server never sees: send each input op through the attach's outbox (${TUI_GATE}), so the PC's write gate admits it first and its ledger names the screen (${host}/terminal/screen-writes.ts).`);
-    const x = `${tui}/core/x.ts`;
-    expect(ungatedTuiSinks([x], () => "channel.write(bytes);\nattempt.channel.focus(false);\nchannel!.resize(80, 24);")).toEqual([`${x}:1: channel.write(bytes);`, `${x}:2: attempt.channel.focus(false);`, `${x}:3: channel!.resize(80, 24);`]);
-    expect(ungatedTuiSinks([x], () => "outbox.send({ kind: \"focus\", focused: false });")).toEqual([]);
-  });
-
   /** The line at `index` of `source` with every mark of its hand-off taken out, as if only that sink lost it. */
   const untold = (source: string, index: number): string => {
     const from = source.lastIndexOf("\n", index) + 1;

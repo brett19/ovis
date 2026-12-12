@@ -33,10 +33,8 @@ const testingImports = (file: string, code: string): string[] => relativeImports
   .filter(({ target }) => target.startsWith(`${tui}/testing/`)).map(({ line, specifier }) => `${file}:${line}: ${specifier}`);
 /** The one route the screen may call on the Ovis server, as ovis-server.ts writes it. */
 const WORKTREE_ROUTE = "/api/worktree/${route}-checked";
-/** the PC's write gate, which admits each of the screen's writes into a pane (core/write-gate.ts) */
-const GATE_ROUTE = "/api/screen/${step}";
 const strayRoutes = (door: string, code: string): string[] =>
-  [...code.matchAll(/\/api\/[^`"'\s)]*/g)].map((match) => match[0]).filter((route) => route !== WORKTREE_ROUTE && route !== GATE_ROUTE).map((route) => `${door}: ${route}`);
+  [...code.matchAll(/\/api\/[^`"'\s)]*/g)].map((match) => match[0]).filter((route) => route !== WORKTREE_ROUTE).map((route) => `${door}: ${route}`);
 /** The DOM libraries a tsconfig's "lib" names. */
 const domLibs = (lib: readonly string[]): string[] => lib.filter((entry) => entry.toLowerCase().startsWith("dom"));
 
@@ -121,13 +119,13 @@ describe("the screen's product code", () => {
       `${tui}/input/ and ${tui}/model/ read no clock and arm no timer: take the time as an argument from the caller, and name every wait or limit in ${tui}/model/deadlines.ts.`);
   });
 
-  it(`reaches the Ovis server only through ${tui}/core/ovis-server.ts, and only its worktree and write gate routes`, () => {
-    // herdr's New worktree and Delete worktree checkout... run git, which only the Ovis server does, and each write
-    // into a pane waits at the PC's write gate: that one file may call it, on those routes and nothing else
+  it(`reaches the Ovis server only through ${tui}/core/ovis-server.ts, and only its worktree routes`, () => {
+    // herdr's New worktree and Delete worktree checkout... run git, which only the Ovis server does: that one
+    // file may call it, on the two checked worktree routes and nothing else
     const doorCode = read(door);
     fail(serverCallsOutside(productCode(), (file) => file === door ? doorCode : read(file)),
-      `The screen talks to herdr-core, and to the Ovis server only in ${tui}/core/ovis-server.ts for the checked worktree calls and the write gate.`);
-    expect([...doorCode.matchAll(/\/api\/[^`"'\s)]*/g)].map((match) => match[0])).toEqual([WORKTREE_ROUTE, GATE_ROUTE]);
+      `The screen talks to herdr-core, and to the Ovis server only in ${tui}/core/ovis-server.ts for the checked worktree calls.`);
+    expect([...doorCode.matchAll(/\/api\/[^`"'\s)]*/g)].map((match) => match[0])).toEqual([WORKTREE_ROUTE]);
   });
 
   it("never names the Ovis server's settings", () => {

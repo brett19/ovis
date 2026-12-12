@@ -47,7 +47,6 @@ import type { InputEvent } from "../input/decode.ts";
 import { type Deadlines, PAINT_QUIET_MS, PANE_REOPEN_LIMIT } from "../model/deadlines.ts";
 import type { CoreLink, LinkNotice } from "./link.ts";
 import type { PaneSet } from "./pane-set.ts";
-import type { InputOp, Outbox, WriteGate } from "./write-gate.ts";
 import { attachSent, attachSize, detached, newPaneSize, overtaken, type PaneSize, reattachDue, reattaching, rectangleChanged, refused, replied, sameSize, type Size, sizedBy, sizeHeard, sizeTold, took } from "./size.ts";
 import type { ProbeResult } from "../host/index.ts";
 import type { Reply } from "../host/probe.ts";
@@ -139,8 +138,6 @@ export interface PanesOptions {
   createEmulator?: (options: EmulatorOptions) => Promise<EmulatorResult<Emulator>>;
   /** the terminal this screen itself runs in, when the entry knows one: passed to every attach */
   caller?: string;
-  /** where every write into a pane waits for the PC's write gate (write-gate.ts); none: they go at once */
-  gate?: WriteGate;
 }
 
 /** The panes of one screen. */
@@ -189,8 +186,6 @@ interface Attempt {
   sent: boolean;
   /** null until the attach reply was applied */
   channel: Channel | null;
-  /** every input op and the CLOSE of this attach, in order, at the PC's write gate; set with `channel` */
-  outbox: Outbox | null;
   /** what the stream (and the event stream, after its first bytes) brought before the reply was applied, in order */
   early: ({ data: Uint8Array } | { size: Size })[];
   /** the stream ended before the reply was applied */
@@ -320,7 +315,7 @@ export class Pane {
     const record = this.set.records.get(this.terminal);
     if (this.state.kind !== "Idle" || this.attempt || this.unsettled > 0 || !this.inTab || !this.set.online() || !record || record.finished || record.reason !== null) return;
     const attempt: Attempt = {
-      abandoned: false, emulator: null, grid: attachSize(this.size), sent: false, channel: null, outbox: null, early: [], closed: null, backlog: [], out: [],
+      abandoned: false, emulator: null, grid: attachSize(this.size), sent: false, channel: null, early: [], closed: null, backlog: [], out: [],
       mark: new PaintMark(), painted: false, quietFrom: 0, owed: 0, focusSent: false, keyDown: false, mouseDown: false, toldDisplay: "{}",
     };
     this.attempt = attempt;
@@ -425,7 +420,6 @@ export class Pane {
       return;
     }
     attempt.channel = channel;
-    attempt.outbox = this.set.options.gate.outbox(this.terminal, channel);
     attempt.quietFrom = this.set.now();
     this.size = replied(this.size, actual);
     this.become({ kind: "Painting" });
@@ -534,10 +528,10 @@ export class Pane {
    * user drives (focused, typed into on this attach, advertising its rectangle) may send them.
    */
   private reply(attempt: Attempt, bytes: Uint8Array): void {
-    const { channel, outbox } = attempt;
-    if (this.state.kind !== "Live" || !channel || !outbox || this.covered) return;
-    if (channel.automaticInput) outbox.send({ kind: "automatic", bytes });
-    else if (this.set.owns(this) && attempt.focusSent && this.advertisesRectangle()) outbox.send({ kind: "data", bytes });
+    const channel = attempt.channel;
+    if (this.state.kind !== "Live" || !channel || this.covered) return;
+    if (channel.automaticInput) channel.writeAutomatic(bytes);
+    else if (this.set.owns(this) && attempt.focusSent && this.advertisesRectangle()) channel.write(bytes);
   }
 
   /** The frame pass that drew the new picture is over, and what stdin still held was read: input counts from now. */
@@ -554,7 +548,6 @@ export class Pane {
   private coreClosed(attempt: Attempt, reason: Record<string, unknown> | null): void {
     this.attempt = null;
     attempt.abandoned = true;
-    attempt.outbox?.ended();
     if (attempt.emulator !== this.shown) attempt.emulator?.dispose();
     const why = typeof reason?.["reason"] === "string" ? reason["reason"] : null;
     // a core that is stopped closes its streams itself before its line ends: it is going away
@@ -661,7 +654,7 @@ export class Pane {
     if (attempt?.channel) {
       this.focus(false);
       // FOCUS 0 only on a channel that got FOCUS 1 from this screen: the core passes it on from any viewer
-      if (attempt.focusSent) attempt.outbox!.send({ kind: "focus", focused: false });
+      if (attempt.focusSent) attempt.channel.focus(false);
     }
     this.inFocus = false;
     this.abandon();
@@ -692,8 +685,7 @@ export class Pane {
     this.unsettled++;
     if (attempt.emulator !== this.shown) attempt.emulator?.dispose();
     // without a channel yet, the attach on its way releases the pane when it comes back (`over`)
-    // the CLOSE goes after every input this attach accepted (write-gate.ts): none of it goes to a later attach
-    if (attempt.outbox) this.set.track(attempt.outbox.close().then(() => this.set.enter(() => this.release())));
+    if (attempt.channel) this.set.track(attempt.channel.close().then(() => this.set.enter(() => this.release())));
   }
 
   /** The core answered a CLOSE of ours (or the line ended): once none is out, the pane may attach again. */
@@ -820,7 +812,7 @@ export class Pane {
     const modes = attempt.emulator!.modes();
     if (!modes.ok) return;
     this.inFocus = owner;
-    if (modes.value.focusReports) attempt.outbox!.send({ kind: "automatic", bytes: owner ? "\x1b[I" : "\x1b[O" });
+    if (modes.value.focusReports) attempt.channel.writeAutomatic(owner ? "\x1b[I" : "\x1b[O");
   }
 
   /** Whether DATA may leave as it is: it makes this viewer the active one with the size its channel advertises, which must be the rectangle. */
@@ -854,7 +846,6 @@ export class Pane {
     }
     const attempt = this.attempt!;
     const channel = attempt.channel!;
-    const outbox = attempt.outbox!;
     const emulator = attempt.emulator!;
     if (event.type === "paste" && !event.complete) return { sent: false, code: "paste_cut", notice: true };
     if (event.type === "key" && event.key === "UNIDENTIFIED") return { sent: false, code: "unseen", notice: false };
@@ -873,19 +864,17 @@ export class Pane {
       const hover = event.type === "mouse" && event.action === "motion" && event.button === undefined;
       const down = event.type === "key" ? attempt.keyDown : attempt.mouseDown;
       if ((!down && !hover) || !this.advertisesRectangle()) return { sent: false, code: "release", notice: false };
-      outbox.send({ kind: "data", bytes: encoded.value });
+      channel.write(encoded.value);
       return { sent: true };
     }
-    // the take: the one place a RESIZE leaves. DATA makes this viewer the active one with the size it advertises, so the rectangle is
-    // advertised first; the take goes whole, in this order, at the write gate (a FOCUS 1 is the program's `ESC [ I` too)
-    const take: InputOp[] = [];
-    if (!this.advertisesRectangle()) take.push({ kind: "resize", cols: this.size.wanted.cols, rows: this.size.wanted.rows });
+    // the take: the one place a RESIZE leaves. DATA makes this viewer the active one with the size it advertises, so the rectangle is advertised first
+    if (!this.advertisesRectangle()) channel.resize(this.size.wanted.cols, this.size.wanted.rows);
     this.size = took(this.size);
     if (!channel.automaticInput && !attempt.focusSent) {
-      take.push({ kind: "focus", focused: true });
+      channel.focus(true);
       attempt.focusSent = true;
     }
-    outbox.send(...take, { kind: "data", bytes: encoded.value });
+    channel.write(encoded.value);
     if (event.type === "key") attempt.keyDown = true;
     else if (event.type === "mouse") attempt.mouseDown = true;
     return { sent: true };

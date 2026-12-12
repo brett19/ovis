@@ -21,7 +21,6 @@ import { type LayoutDone, LayoutWrites } from "./core/layout.ts";
 import { type CoreLink, LINK_DOCS, type LinkNotice, type LinkState, openLink } from "./core/link.ts";
 import type { PaneInput, PaneNotice, Panes, PanesOptions, PaneView } from "./core/pane.ts";
 import { createPanes } from "./core/pane-set.ts";
-import { writeGate } from "./core/write-gate.ts";
 import type { Size } from "./core/size.ts";
 import { CoreWorld } from "./core/world.ts";
 import { errorCode } from "./crash.ts";
@@ -79,8 +78,6 @@ export interface LoopOptions {
   wall?: (() => number) | undefined;
   /** the Ovis server the launcher named, for herdr's New worktree and Delete worktree checkout...; none: they say to start it */
   server?: OvisServer | undefined;
-  /** whether every write into a pane waits for `server`'s write gate (core/write-gate.ts): only where the launcher named one */
-  gateWrites?: boolean | undefined;
 }
 
 export type { LoopEnd } from "./loop-end.ts";
@@ -254,22 +251,6 @@ export function startLoop(options: LoopOptions): Loop {
 
   const panes = createPanes({
     link,
-    ...(options.gateWrites && options.server ? { gate: writeGate({
-      server: options.server,
-      core: async () => (await link.hello()).core.id,
-      now: () => clock.now(),
-      online: () => link.state.kind === "Online",
-      // hc reads a line in order: its answer to this call shows it has every frame sent before it
-      barrier: () => link.call("machine.list", {}).then(() => true, () => false),
-      failed: (_terminal, loss) => {
-        guard(() => {
-          dispatch({ type: "notice", code: `input_${loss}`, at: clock.now() });
-          reshow();
-          owePass();
-        });
-        arm();
-      },
-    }) } : {}),
     ...(options.createEmulator ? { createEmulator: options.createEmulator } : {}),
     now: () => clock.now(),
     notify: (notice) => {
@@ -1026,8 +1007,7 @@ export function startLoop(options: LoopOptions): Loop {
     // a first workspace this screen is opening is settled while the line is open: its claim in the layout document is
     // let go, or its shell's start answered (within the bound below, as every close is)
     const leaving = layout.leave();
-    // the line closes after the panes': each pane's CLOSE goes after the input it accepted (core/write-gate.ts)
-    const closes = Promise.allSettled([panes.close(), leaving ?? Promise.resolve()]).then(() => link.close());
+    const closes = Promise.allSettled([panes.close(), leaving === null ? link.close() : leaving.then(() => link.close())]);
     return new Promise<void>((resolve) => {
       let settled = false;
       const settle = () => {

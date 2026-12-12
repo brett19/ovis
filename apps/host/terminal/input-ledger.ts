@@ -7,18 +7,14 @@ import { ownWrite, type Pass, typingLeases, type TypingLeases } from "./typing-l
 export type OvisSource = "composer" | "pending" | "card" | "http" | "agent";
 
 /**
- * Who hands bytes to a pane: a browser connection's own typing and its terminal's replies, the server for one of its
- * sources, with the connection that asked for it when there is one (a composer send from X is X's, but no typing X saw),
- * or an Ovis TUI on this PC (`screen`, its own id), which types into its own hc channel once this PC's write gate admitted
- * it (screen-writes.ts).
+ * Who hands bytes to a pane: a browser connection's own typing and its terminal's replies, or the server for one of its
+ * sources, with the connection that asked for it when there is one (a composer send from X is X's, but no typing X saw).
  */
 export type Writer =
   | { readonly kind: "typing"; readonly connection: string }
-  | { readonly kind: "ovis"; readonly source: OvisSource; readonly origin?: string }
-  | { readonly kind: "screen"; readonly screen: string };
+  | { readonly kind: "ovis"; readonly source: OvisSource; readonly origin?: string };
 
 export const typingOf = (connection: string): Writer => ({ kind: "typing", connection });
-export const screenWriter = (screen: string): Writer => ({ kind: "screen", screen });
 export const ovisWriter = (source: OvisSource, origin?: string): Writer => origin === undefined ? { kind: "ovis", source } : { kind: "ovis", source, origin };
 
 /** Writes each pane keeps, for the stamps of frames read after them. */

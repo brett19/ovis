@@ -17,13 +17,9 @@ import { connectCoreSocket } from "../../../packages/hc/socket-transport.ts";
 import { type CoreLink, type LinkNotice, openLink } from "../core/link.ts";
 import type { InputResult, PaneInput, PaneLink, PaneNotice, Panes, PaneView } from "../core/pane.ts";
 import { createPanes } from "../core/pane-set.ts";
-import type { WriteGate } from "../core/write-gate.ts";
 import { createEmulator } from "../emulator/ghostty.ts";
 import type { Emulator, EmulatorError, EmulatorOptions, EmulatorResult } from "../emulator/index.ts";
 import { type Mods, typedKey } from "../input/decode.ts";
-
-/** A screen's own options: its link through the real socket transport (`socket`), its panes' write gate (`gate`). */
-export interface ScreenOptions { socket?: string; gate?: WriteGate }
 
 /** the credit a frame pass of the loop hands out at most */
 export const PASS_BUDGET = 512 * 1024;
@@ -136,7 +132,7 @@ export class Screen {
   /** whether the link goes through the real socket transport */
   readonly overSocket: boolean;
 
-  constructor(private readonly stage: Stage, options: ScreenOptions = {}) {
+  constructor(private readonly stage: Stage, options: { socket?: string } = {}) {
     this.overSocket = options.socket !== undefined;
     this.link = openLink({
       socket: options.socket ?? "memory",
@@ -175,7 +171,6 @@ export class Screen {
         this.hooks.notice?.(notice);
       },
       createEmulator: (made) => this.makeEmulator(made),
-      ...(options.gate === undefined ? {} : { gate: options.gate }),
     });
   }
 
@@ -496,7 +491,7 @@ export class Stage {
   constructor(public core: FakeHcCore) {}
 
   /** A screen whose link is up (when a core is there). `socket`: through the real socket transport, to a path the fake listens on. */
-  async screen(options: ScreenOptions = {}): Promise<Screen> {
+  async screen(options: { socket?: string } = {}): Promise<Screen> {
     const screen = new Screen(this, options);
     this.screens.push(screen);
     await this.settle();

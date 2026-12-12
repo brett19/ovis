@@ -1,9 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import type { LeaseServerFrame } from "../../../packages/protocol/typing-lease.ts";
 import { decided, handOver, handOverHeld } from "../herdr/channel.ts";
-import { InputLedger, ovisWriter, screenWriter, typingOf, type Writer } from "./input-ledger.ts";
+import { InputLedger, ovisWriter, typingOf, type Writer } from "./input-ledger.ts";
 import { LEASE_MARGIN_MS, LEASE_TTL_MS, type LeaseClock, TypingLeases } from "./typing-lease.ts";
-import { SCREEN_WRITE_BOUND_MS, ScreenWrites } from "./screen-writes.ts";
 
 /** A clock the test moves: timers run when it passes their time, in order, also those they set. */
 function fakeClock(): { clock: LeaseClock; advance(ms: number): void; now(): number } {
@@ -429,117 +428,5 @@ describe("the ledger's hand-off goes through the gate", () => {
     const hand = ledger.handOff("p", HTTP);
     await expect(decided(hand, () => undefined, async () => { throw new Error("hc refused"); })).rejects.toThrow("hc refused");
     expect(hold("c")).toBeGreaterThan(0);
-  });
-});
-
-describe("an Ovis TUI's writes at the gate (screen-writes.ts)", () => {
-  /** the writer of every hand-off the ledger makes, in order */
-  const writers = (ledger: InputLedger): Writer[] => {
-    const seen: Writer[] = [];
-    const handOff = ledger.handOff.bind(ledger);
-    ledger.handOff = (paneId, writer) => { seen.push(writer); return handOff(paneId, writer); };
-    return seen;
-  };
-  /** settles when the gate's next pass on any pane turns unsure */
-  const unsureOf = (gate: TypingLeases): Promise<void> => new Promise((told) => {
-    const admit = gate.admit.bind(gate);
-    gate.admit = async (paneId, writer) => {
-      const pass = await admit(paneId, writer);
-      return { leave: () => pass.leave(), unsure: () => { pass.unsure(); told(); } };
-    };
-  });
-
-  test("a TUI write is the screen's in the ledger from before its bytes may go: another connection's frames read then are stamped foreign", async () => {
-    const { gate, time, told, tell, hold } = leases();
-    const ledger = new InputLedger(gate);
-    const seen = writers(ledger);
-    const writes = new ScreenWrites(ledger, time.clock);
-    const ticket = await writes.admit("p", "s1", "c1");
-    const read = ledger.mark("p");
-    expect([seen, read, ledger.stamp("p", 0, read, "c")]).toEqual([[screenWriter("s1")], 1, { through: 1, foreign: true }]);
-    // its bytes may still be going: no lease is granted until the TUI says they went
-    gate.request("p", "c", tell("c"));
-    expect(told("c").at(-1)).toMatchObject({ type: "lease-end", reason: "refused" });
-    expect([await writes.written(ticket, "s1", "c1", "handed"), await writes.written(ticket, "s1", "c1", "handed"), ledger.mark("p")]).toEqual([true, false, 2]);
-    expect(hold("c")).toBeGreaterThan(0);
-  });
-
-  test("with a browser holding the pane's lease, a TUI write is admitted only after its revoke and ack, recorded nothing before", async () => {
-    const { gate, time, told, hold } = leases();
-    const ledger = new InputLedger(gate);
-    const writes = new ScreenWrites(ledger, time.clock);
-    const seq = hold("b");
-    const admitting = writes.admit("p", "s1", "c1");
-    expect([settled(admitting), told("b").at(-1)?.type, ledger.mark("p")]).toEqual([false, "lease-revoke", 0]);
-    gate.ack("p", "b", seq);
-    const ticket = await admitting;
-    expect(ledger.mark("p")).toBe(1);
-    expect(await writes.written(ticket, "s1", "c1", "handed")).toBe(true);
-  });
-
-  test("a TUI that says nothing within the bound: the write ends unknown, its late word settles nothing, and only a fresh attach after the bound lets a lease in", async () => {
-    const { gate, time, told, tell, hold } = leases();
-    const ledger = new InputLedger(gate);
-    const writes = new ScreenWrites(ledger, time.clock);
-    const unsure = unsureOf(gate);
-    const ticket = await writes.admit("p", "s1", "c1");
-    // a fresh attach while the screen's admission is open does not end what the screen may still write
-    gate.fresh("p");
-    time.advance(SCREEN_WRITE_BOUND_MS);
-    await unsure;
-    gate.request("p", "c", tell("c"));
-    expect(told("c").at(-1)).toMatchObject({ type: "lease-end", reason: "refused" });
-    // the screen consumes its answer late (5 s): the admission is over, and its word ends nothing
-    time.advance(5_000 - SCREEN_WRITE_BOUND_MS);
-    expect(await writes.written(ticket, "s1", "c1", "handed")).toBe(false);
-    gate.fresh("p");
-    expect(hold("c")).toBeGreaterThan(0);
-  });
-
-  test("a fresh attach does not clear an unknown outcome while another screen admission is open; a TUI's lost write leaves it unknown", async () => {
-    const { gate, time, told, tell, hold } = leases();
-    const ledger = new InputLedger(gate);
-    const writes = new ScreenWrites(ledger, time.clock);
-    const lost = await writes.admit("p", "s1", "c1");
-    expect(await writes.written(lost, "s1", "c1", "lost")).toBe(true);
-    const open = await writes.admit("p", "s1", "c1");
-    gate.fresh("p");
-    expect(await writes.written(open, "s1", "c1", "handed")).toBe(true);
-    gate.request("p", "c", tell("c"));
-    expect(told("c").at(-1)).toMatchObject({ type: "lease-end", reason: "refused" });
-    gate.fresh("p");
-    expect(hold("c")).toBeGreaterThan(0);
-  });
-
-  test("a TUI that typed without an admission (no answer came) leaves the pane unknown: its holder's guesses end at once, no renewal or grant until a fresh attach", () => {
-    const { gate, time, told, tell, hold } = leases();
-    const writes = new ScreenWrites(new InputLedger(gate), time.clock, gate);
-    const seq = hold("b");
-    writes.direct("p");
-    // the frame a browser ends its epoch on, erasing every guess (apps/web/src/lib/useTerminalMount.lease.test.ts)
-    expect(told("b").at(-1)).toEqual({ type: "lease-end", pane_id: "p", seq, reason: "ended" });
-    gate.request("p", "b", tell("b"));
-    expect(told("b").at(-1)).toMatchObject({ type: "lease-end", reason: "refused" });
-    time.advance(SURELY_OVER);
-    gate.request("p", "c", tell("c"));
-    expect(told("c").at(-1)).toMatchObject({ type: "lease-end", reason: "refused" });
-    gate.fresh("p");
-    expect(hold("c")).toBeGreaterThan(0);
-  });
-
-  test("a ticket settles only its own admission: not another screen's or core's, not across a server restart on the same address", async () => {
-    const { gate, time, told, tell } = leases();
-    const ledger = new InputLedger(gate);
-    const before = new ScreenWrites(ledger, time.clock);
-    const old = await before.admit("q", "a", "c1");
-    expect(await before.written(old, "a", "c1", "handed")).toBe(true);
-    // the server restarted on the same address: screen b's write is open there when a's late word comes
-    const after = new ScreenWrites(ledger, time.clock);
-    const open = await after.admit("p", "b", "c1");
-    expect(open).not.toBe(old);
-    expect([await after.written(old, "a", "c1", "handed"), await after.written(open, "a", "c1", "handed"), await after.written(open, "b", "c2", "handed")]).toEqual([false, false, false]);
-    gate.request("p", "c", tell("c"));
-    expect(told("c").at(-1)).toMatchObject({ type: "lease-end", reason: "refused" });
-    expect(await after.written(open, "b", "c1", "handed")).toBe(true);
   });
 });

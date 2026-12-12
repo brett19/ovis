@@ -265,40 +265,8 @@ wrapper), a direct call of the ledger's recorders, and a gateless `UNNAMED` fall
 
 The guarantee covers the writes Ovis makes through this server's gate, in the one server that holds the runtime; it
 does not cover every write started from an Ovis UI. Writers that reach hc another way stay the residual risk: herdr's
-own window, `hc attach` and `hc send` from an agent or a script, an Ovis TUI the gate does not admit (below), and a
-machine bridge's writes through its machine-scoped hc connection to another machine's terminals (no lock of that
-machine is held).
-
-The Ovis TUI (`apps/tui`) types into its own hc channel, so this server never hands its bytes. When `ovis tui` names
-the server (`OVIS_TUI_SERVER`), every input op of an attach goes through that attach's one outbox, in order
-(`apps/tui/core/write-gate.ts`): its bytes, its automatic replies, its focus reports (a program in mode 1004 reads them
-as `ESC [ I` and `ESC [ O`) and the size its take advertises. The attach's CLOSE is the outbox's last op, so a hide, a
-tab switch, a reattach or a quit sends what was accepted first, and nothing goes to a later attach; the screen closes
-its line only after its panes'.
-
-The unit at the gate is a batch: every op queued while an admission is asked goes under it. `POST /api/screen/write`
-admits it like any held hand-off (`apps/host/terminal/screen-writes.ts`): a lease holder's revoke and ack come first,
-and the ledger records the screen as the writer before the TUI is answered. The answer carries an opaque ticket,
-unique across server lifetimes and good only for that screen and core, and the admission's life
-(`SCREEN_WRITE_TTL_MS`), which the TUI counts from when it asked, as a lease's, so its permission ends first: an answer
-found older is given back unused and asked again, never typed under. The TUI hands the batch, makes one call on the
-same hc line to hear the core has it, and ends the write with `POST /api/screen/written` (`handed`, `unused` or
-`lost`). With no word by `SCREEN_WRITE_BOUND_MS` (the life plus `LEASE_MARGIN_MS`), or with `lost`, the outcome is
-unknown: no lease on the pane until a fresh attach, and a fresh attach does not clear that while another screen
-admission is open. Only this PC's own window is admitted, and only for the core this server reaches over hc.
-
-What the TUI does without an admission depends on why. A setup the gate does not cover (no server listening, another
-core, plain herdr, a server that wants a token, a refusal) leaves the batch ungated, asked again for the next one:
-that TUI is a direct hc writer, the residual risk above. An answer that never came (the request timed out, a server
-error, or one too late twice) never costs the user's keys (the lead's call on #6527): the batch goes at once, in order,
-only once, and the screen says so (`input_ungated`: input sent without the gate). The TUI then tells the server, best
-effort and checked as an admission is (this PC's own window, the core it serves), with `POST /api/screen/direct`; a
-server that hears it leaves the pane unknown (`TypingLeases.unknown`): its lease holder is told `lease-end ended` at
-once, so a browser's guesses there end, and no lease is granted or renewed until a fresh attach. An admission the
-server did give for that batch still ends at its own bound. A server that never hears the TUI's report is the
-uncovered-writer residual above. A line that went before the core had a batch is `input_lost`. Two residuals stay, as with the
-lease: a TUI stopped between its expiry check and the socket write, and hc reading the TUI's line more than
-`LEASE_MARGIN_MS` late. `apps/host/conventions.test.ts` refuses a TUI channel write, focus or resize outside the gate.
+own window, `hc attach` and `hc send` from an agent or a script, the Ovis TUI (#6409), and a machine bridge's writes
+through its machine-scoped hc connection to another machine's terminals (no lock of that machine is held).
 
 Through another PC, a forwarding PC passes the lease frames on both ways unchanged and adds its mark,
 `typing_lease_hops`, to the features and snapshot frames when the PC behind it lists `typing-lease` (the same hop rule
@@ -306,7 +274,8 @@ as `input-ledger`, `packages/protocol/hop-marks.ts`). A forwarder from before th
 reads as unsupported. The lease covers Ovis's own writers only; the writers below are outside it.
 
 Writers that talk to hc or herdr directly are not in the ledger: herdr's own window, `hc attach`,
-`hc send` from an agent or a script, and an Ovis TUI whose writes the gate did not admit (above). hc does not report another client's input, so
+`hc send` from an agent or a script, and the Ovis TUI (`apps/tui`), which writes to its own hc
+channel, its terminal's automatic replies included. hc does not report another client's input, so
 their writes reach a page's stamps as nothing. Nor does it report who is attached: its terminal record
 (`packages/hc/hc-api.generated.ts` `Terminal`), an attach's answer (`AttachResult`) and an events subscription
 (`SubscribeResult`) list no viewers, and `HolderInfo` is the core lock's holder, not a terminal's. So the PC cannot

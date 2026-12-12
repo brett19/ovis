@@ -67,7 +67,6 @@ const loop = startLoop({
   session: target.session,
   cwd: screenFolder(env, process.cwd()),
   server: ovisServer(env[SCREEN_SERVER] ?? null, undefined, env),
-  gateWrites: Boolean(env[SCREEN_SERVER]),
   home: realHome,
   keys: readKeys(),
   readKeys,
