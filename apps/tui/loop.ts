@@ -21,6 +21,7 @@ import { type LayoutDone, LayoutWrites } from "./core/layout.ts";
 import { type CoreLink, LINK_DOCS, type LinkNotice, type LinkState, openLink } from "./core/link.ts";
 import type { PaneInput, PaneNotice, Panes, PanesOptions, PaneView } from "./core/pane.ts";
 import { createPanes } from "./core/pane-set.ts";
+import { Presence } from "./core/presence.ts";
 import type { Size } from "./core/size.ts";
 import { CoreWorld } from "./core/world.ts";
 import { errorCode } from "./crash.ts";
@@ -78,6 +79,8 @@ export interface LoopOptions {
   wall?: (() => number) | undefined;
   /** the Ovis server the launcher named, for herdr's New worktree and Delete worktree checkout...; none: they say to start it */
   server?: OvisServer | undefined;
+  /** whether the screen tells `server` which terminals it shows (core/presence.ts): only where the launcher named one */
+  reportPresence?: boolean | undefined;
 }
 
 export type { LoopEnd } from "./loop-end.ts";
@@ -245,6 +248,10 @@ export function startLoop(options: LoopOptions): Loop {
     },
     ...(options.connect ? { connect: options.connect } : {}),
   });
+
+  const presence = options.reportPresence && options.server
+    ? new Presence({ server: options.server, core: async () => (await link.hello()).core.id, now: () => clock.now() })
+    : null;
 
   const marker = new SeenMarker(link);
   const seen = new SeenWrites(marker, (error) => act(`seen_failed:${errorCode(error)}`));
@@ -786,6 +793,7 @@ export function startLoop(options: LoopOptions): Loop {
     if (painter && key !== shownKey) {
       shownKey = key;
       panes.show(shown);
+      presence?.shown(shown.map(({ terminal }) => terminal));
     }
     if (focusMoved) rereadBranches();
   }
@@ -860,6 +868,7 @@ export function startLoop(options: LoopOptions): Loop {
     link.fire();
     readCore();
     panes.fire();
+    presence?.fire();
     for (const [name, at] of state.deadlines) if (at <= now) dispatch({ type: "deadline", name, at: now });
     for (const [terminal, since] of holds) {
       if (since + HOLD_RELEASE_MS > now) continue;
@@ -978,6 +987,8 @@ export function startLoop(options: LoopOptions): Loop {
     if (readAt !== undefined) all.set("terminal_list", readAt);
     for (const [name, at] of link.deadlines()) all.set(`link:${name}`, at);
     for (const [name, at] of panes.deadlines()) all.set(`panes:${name}`, at);
+    const beat = presence?.due() ?? null;
+    if (beat !== null) all.set("presence", beat);
     for (const [name, at] of state.deadlines) all.set(`model:${name}`, at);
     for (const since of holds.values()) all.set("hold", Math.min(all.get("hold") ?? Infinity, since + HOLD_RELEASE_MS));
     if (passOwed && painter) all.set("pass", Math.max(lastPass + FRAME_PASS_MS, clock.now()));
@@ -1007,7 +1018,8 @@ export function startLoop(options: LoopOptions): Loop {
     // a first workspace this screen is opening is settled while the line is open: its claim in the layout document is
     // let go, or its shell's start answered (within the bound below, as every close is)
     const leaving = layout.leave();
-    const closes = Promise.allSettled([panes.close(), leaving === null ? link.close() : leaving.then(() => link.close())]);
+    // the server hears the screen shows nothing any more, within the same bound: a report it never gets lapses on its own
+    const closes = Promise.allSettled([panes.close(), presence?.leave(), leaving === null ? link.close() : leaving.then(() => link.close())]);
     return new Promise<void>((resolve) => {
       let settled = false;
       const settle = () => {

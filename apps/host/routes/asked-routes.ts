@@ -9,6 +9,7 @@ import { handleWorkspaceRequest } from "./workspace-routes.ts";
 import { handlePluginRequest } from "./plugin-routes.ts";
 import { handlePaneRequest } from "./pane-routes.ts";
 import { handleTasksRequest } from "./tasks-routes.ts";
+import { handleScreenRequest } from "./screen-routes.ts";
 import { BACKGROUND_AGENT_PATH, handleBackgroundAgentRequest } from "../panes/background-agent.ts";
 import { paneGet } from "../herdr/client.ts";
 import { ovisWriter, promptAgent } from "../terminal/input-ledger.ts";
@@ -41,7 +42,7 @@ function agentModelsHandler(detector: AgentDetector): ReturnType<typeof createAg
 
 /** The handlers asked in turn, each answering only the paths it knows, with the routes between them. */
 export async function askedRoutes(route: RouteRequest): Promise<RouteAnswer> {
-  const { request, url, pathname, ctx, access, bridgeAuthorized, forwarded, requestHost, client, readOnly } = route;
+  const { request, url, pathname, ctx, access, bridgeAuthorized, forwarded, requestHost, client, readOnly, ownWindow } = route;
   const { options, shellAgents, agentDetector, agentOffered, agentInstaller, openCodeState, approvals, piReader, orderSequence } = ctx.services;
   const { serialize, settleAfterTyping, personTyped, machines, broadcastAll, queueFirstMessage, askFirstMessage } = ctx.services.core;
   // A PC proxy sends its full token for watchers too, with an opt-out from profile refresh.
@@ -59,6 +60,9 @@ export async function askedRoutes(route: RouteRequest): Promise<RouteAnswer> {
 
   const filesResponse = await handleFileRequest(request, url, pathname, { bridgeAuthorized, requestHost, forwarded, client, access });
   if (filesResponse) return filesResponse;
+
+  const screenResponse = await handleScreenRequest(request, pathname, ownWindow);
+  if (screenResponse) return screenResponse;
 
   const workspaceResponse = await handleWorkspaceRequest(request, url, pathname, ctx, broadcastAll, { ask: askFirstMessage, queue: queueFirstMessage }, () => {
     const receipt = orderSequence.moved();

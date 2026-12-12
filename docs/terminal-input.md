@@ -265,8 +265,23 @@ wrapper), a direct call of the ledger's recorders, and a gateless `UNNAMED` fall
 
 The guarantee covers the writes Ovis makes through this server's gate, in the one server that holds the runtime; it
 does not cover every write started from an Ovis UI. Writers that reach hc another way stay the residual risk: herdr's
-own window, `hc attach` and `hc send` from an agent or a script, the Ovis TUI (#6409), and a machine bridge's writes
-through its machine-scoped hc connection to another machine's terminals (no lock of that machine is held).
+own window, `hc attach` and `hc send` from an agent or a script, an Ovis TUI whose presence this server has not heard
+(below), and a machine bridge's writes through its machine-scoped hc connection to another machine's terminals (no
+lock of that machine is held).
+
+The Ovis TUI (`apps/tui`) types into its own hc channel, straight away, its terminal's automatic replies included:
+this server never sees those writes, and never holds or delays them. Instead, when `ovis tui` names the server
+(`OVIS_TUI_SERVER`), the TUI tells it which terminals it shows (`apps/tui/core/presence.ts`,
+`packages/protocol/screen-presence.ts`): `POST /api/screen/presence` with the whole set, on every change (a tab shown,
+a pane hidden), again every `PRESENCE_HEARTBEAT_MS` while it shows any, and empty at quit. Only this PC's own window
+may report, and only for the core this server reaches over hc. While any TUI shows a pane
+(`apps/host/terminal/screen-presence.ts`), this server grants and renews no typing lease there, and a lease held
+there ends at once (`TypingLeases.show`: its holder is told `lease-end ended`, which erases a browser's guesses). A
+report holds for `PRESENCE_TTL_MS`: a TUI that crashed lapses then, and a report older than its screen's last (a
+lower `seq`) changes nothing. A server that takes the core (`fence`) grants nothing until one TTL has passed, by when
+every TUI still showing a pane has reported to it. A report this server never hears (no server named, or no answer)
+leaves that TUI an uncovered writer as above: a guess its write contradicts is drawn only and erased by the next
+frame. The TUI's writes are not in the ledger; a pane it shows has no lease to stamp for.
 
 Through another PC, a forwarding PC passes the lease frames on both ways unchanged and adds its mark,
 `typing_lease_hops`, to the features and snapshot frames when the PC behind it lists `typing-lease` (the same hop rule
@@ -275,7 +290,7 @@ reads as unsupported. The lease covers Ovis's own writers only; the writers belo
 
 Writers that talk to hc or herdr directly are not in the ledger: herdr's own window, `hc attach`,
 `hc send` from an agent or a script, and the Ovis TUI (`apps/tui`), which writes to its own hc
-channel, its terminal's automatic replies included. hc does not report another client's input, so
+channel, its terminal's automatic replies included (its presence keeps the lease shut instead, above). hc does not report another client's input, so
 their writes reach a page's stamps as nothing. Nor does it report who is attached: its terminal record
 (`packages/hc/hc-api.generated.ts` `Terminal`), an attach's answer (`AttachResult`) and an events subscription
 (`SubscribeResult`) list no viewers, and `HolderInfo` is the core lock's holder, not a terminal's. So the PC cannot

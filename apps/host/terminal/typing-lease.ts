@@ -1,4 +1,5 @@
 import type { LeaseEndReason, LeaseServerFrame } from "../../../packages/protocol/typing-lease.ts";
+import { PRESENCE_TTL_MS } from "../../../packages/protocol/screen-presence.ts";
 import type { Writer } from "./input-ledger.ts";
 
 /**
@@ -14,7 +15,7 @@ export const ownWrite = (writer: Writer, connection: string): boolean => writer.
 
 export interface LeaseClock { now(): number; after(ms: number, run: () => void): () => void }
 
-const realClock: LeaseClock = {
+export const realClock: LeaseClock = {
   now: () => performance.now(),
   after: (ms, run) => { const timer = setTimeout(run, ms); timer.unref?.(); return () => clearTimeout(timer); },
 };
@@ -46,6 +47,8 @@ interface Gate {
   passes: Set<{ writer: Writer }>;
   /** a write here ended with an unknown outcome: no grant until a fresh attach of the pane (`fresh`) */
   unsure: boolean;
+  /** an Ovis TUI on this PC shows the pane (screen-presence.ts): it types there unseen, so no lease is granted or renewed */
+  shown: boolean;
 }
 
 /**
@@ -57,31 +60,37 @@ interface Gate {
  * granted while another writer's bytes are admitted and not yet handed (a Pass not left, the holder's own included),
  * on a pane where a write's outcome is unknown, or while the server's fence holds (`fence`), so once granted no other
  * Ovis writer's byte reaches the pane before its holder was told and its permission was given up or ran out. The
- * holder's own typing never waits.
+ * holder's own typing never waits. An Ovis TUI types into its own hc channel and never passes this gate: while one shows
+ * a pane (`show`), no lease there is granted or renewed, and one held ends at once.
  */
 export class TypingLeases {
   private readonly gates = new Map<string, Gate>();
   private seq = 0;
   /** writes and grants held back until a predecessor's grants on this runtime have surely run out (`fence`) */
   private fenced: { stop: () => void; waiters: (() => void)[] } | null = null;
+  /** no grant before this time: a TUI showing a pane may have told only a predecessor so far (`fence`) */
+  private grantsFrom = -Infinity;
 
   constructor(private readonly clock: LeaseClock = realClock) {}
 
   private gate(paneId: string): Gate {
     let gate = this.gates.get(paneId);
-    if (gate === undefined) this.gates.set(paneId, gate = { holder: null, passes: new Set(), unsure: false });
+    if (gate === undefined) this.gates.set(paneId, gate = { holder: null, passes: new Set(), unsure: false, shown: false });
     return gate;
   }
 
   private tidy(paneId: string, gate: Gate): void {
-    if (gate.holder === null && gate.passes.size === 0 && !gate.unsure && this.gates.get(paneId) === gate) this.gates.delete(paneId);
+    if (gate.holder === null && gate.passes.size === 0 && !gate.unsure && !gate.shown && this.gates.get(paneId) === gate) this.gates.delete(paneId);
   }
 
   /**
    * This server just took its runtime (one Ovis per herdr-core, S3): a predecessor that held it may have left a grant
-   * this gate never saw, so every write and grant here waits until such a grant has surely run out. Bounded.
+   * this gate never saw, so every write and grant here waits until such a grant has surely run out. Bounded. A TUI's
+   * presence is soft state a predecessor may have held alone: no lease is granted until a presence report's whole life
+   * has passed, by when every TUI still showing a pane has told this server (PRESENCE_HEARTBEAT_MS < PRESENCE_TTL_MS).
    */
   fence(): void {
+    this.grantsFrom = this.clock.now() + PRESENCE_TTL_MS;
     this.fenced?.stop();
     const fenced: { stop: () => void; waiters: (() => void)[] } = { stop: () => {}, waiters: this.fenced?.waiters ?? [] };
     this.fenced = fenced;
@@ -101,8 +110,9 @@ export class TypingLeases {
     const gate = this.gate(paneId);
     const held = gate.holder;
     const asked = id === undefined ? {} : { id };
-    const refused = held !== null || gate.unsure || this.fenced !== null || [...gate.passes].some((pass) => !ownWrite(pass.writer, connection));
-    const renewal = held?.connection === connection && held.revoke === null && !held.retired && !gate.unsure && this.fenced === null;
+    const closed = gate.unsure || gate.shown || this.fenced !== null || this.clock.now() < this.grantsFrom;
+    const refused = held !== null || closed || [...gate.passes].some((pass) => !ownWrite(pass.writer, connection));
+    const renewal = held?.connection === connection && held.revoke === null && !held.retired && !closed;
     if (renewal) {
       this.expireAfterTtl(paneId, held);
       tell({ type: "lease-grant", pane_id: paneId, seq: held.seq, ttl_ms: LEASE_TTL_MS, ...asked });
@@ -191,6 +201,17 @@ export class TypingLeases {
   /** The pane's attach stopped taking input (restarting, held by another bridge, a fit being opened): its lease ends (`retire`). */
   endPane(paneId: string): void {
     this.retireHolder(paneId);
+  }
+
+  /**
+   * Whether an Ovis TUI on this PC shows the pane (screen-presence.ts). From when one does, its holder is told at once (a
+   * browser ends its guesses) and never renewed, and no lease is granted until none does.
+   */
+  show(paneId: string, shown: boolean): void {
+    const gate = this.gate(paneId);
+    gate.shown = shown;
+    if (shown) this.retireHolder(paneId);
+    else this.tidy(paneId, gate);
   }
 
   /** A fresh attach of the pane is ready: what an earlier write of unknown outcome might still do no longer counts. */

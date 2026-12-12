@@ -104,6 +104,8 @@ export interface RunOptions {
   wall?: (() => number) | undefined;
   /** the Ovis server the launcher named (the loop's `server`) */
   server?: OvisServer | undefined;
+  /** whether the screen tells `server` which terminals it shows (the loop's `reportPresence`) */
+  reportPresence?: boolean | undefined;
   /** makes each pane's emulator (the loop's `createEmulator`): the embedded engine unless set */
   createEmulator?: LoopOptions["createEmulator"] | undefined;
 }
@@ -127,7 +129,7 @@ export class Run {
     readonly folder: string,
     readonly socket: string,
     views: ViewStore | undefined,
-    where: Pick<RunOptions, "cwd" | "home" | "wall" | "server" | "createEmulator"> = {},
+    where: Pick<RunOptions, "cwd" | "home" | "wall" | "server" | "reportPresence" | "createEmulator"> = {},
   ) {
     this.nextBeat = HEARTBEAT_MS;
     this.loop = startLoop({ host, clock, socket, keys: undefined, connect: (path) => this.connect(path), ...(views ? { views } : {}), ...where, wall: where.wall ?? (() => clock.now()) });
@@ -142,7 +144,7 @@ export class Run {
     const folder = mkdtempSync(join(process.env["TMPDIR"] || tmpdir(), "run-"));
     const socket = join(folder, "hc.sock");
     const host = new HeadlessHost({ cols: options.cols ?? 120, rows: options.rows ?? 40, colorTerm: options.colorTerm ?? "truecolor", answer: (options.answerFirst ?? "") + PROBE_ANSWER });
-    const run = new Run(core, host, new ManualClock(), folder, socket, options.views, { cwd: options.cwd, home: options.home, wall: options.wall, server: options.server, createEmulator: options.createEmulator });
+    const run = new Run(core, host, new ManualClock(), folder, socket, options.views, { cwd: options.cwd, home: options.home, wall: options.wall, server: options.server, reportPresence: options.reportPresence, createEmulator: options.createEmulator });
     try {
       await run.listen();
       await run.settle();

@@ -75,4 +75,11 @@ describe("the screen's door to the Ovis server", () => {
     const done = ovisServer("http://127.0.0.1:5", async () => Response.json({ workspace_id: "w2", pane_id: "p2", path: "/p", branch: "worktree/a", already_open: false }));
     expect(await done.createWorktree("w1", "worktree/a")).toEqual({ ok: true, value: { workspace: "w2", pane: "p2", path: "/p" } });
   });
+
+  it("says which terminals the screen shows on the presence route, the whole report as it is", async () => {
+    const server = listening(() => Response.json({ ok: true, ttl_ms: 3_000 }));
+    const report = { core: "c1", screen: "s1", seq: 3, panes: ["t1", "t2"] };
+    expect(await ovisServer(server.origin).reportPresence(report)).toEqual({ ok: true, value: true });
+    expect(server.seen).toEqual(["POST /api/screen/presence"]);
+  });
 });

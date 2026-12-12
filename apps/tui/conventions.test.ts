@@ -31,10 +31,11 @@ const SETTINGS = new RegExp(`\\b(?:${["OVIS_TOKEN", "OVIS_URL", ["HERDR", "WEB",
 /** Each import of the test tooling under tui/testing/ in `code`, as `file:line: specifier`. */
 const testingImports = (file: string, code: string): string[] => relativeImports(file, code)
   .filter(({ target }) => target.startsWith(`${tui}/testing/`)).map(({ line, specifier }) => `${file}:${line}: ${specifier}`);
-/** The one route the screen may call on the Ovis server, as ovis-server.ts writes it. */
+/** The routes the screen may call on the Ovis server, as ovis-server.ts writes them: the checked worktree calls and its presence. */
 const WORKTREE_ROUTE = "/api/worktree/${route}-checked";
+const PRESENCE_ROUTE = "/api/screen/presence";
 const strayRoutes = (door: string, code: string): string[] =>
-  [...code.matchAll(/\/api\/[^`"'\s)]*/g)].map((match) => match[0]).filter((route) => route !== WORKTREE_ROUTE).map((route) => `${door}: ${route}`);
+  [...code.matchAll(/\/api\/[^`"'\s)]*/g)].map((match) => match[0]).filter((route) => route !== WORKTREE_ROUTE && route !== PRESENCE_ROUTE).map((route) => `${door}: ${route}`);
 /** The DOM libraries a tsconfig's "lib" names. */
 const domLibs = (lib: readonly string[]): string[] => lib.filter((entry) => entry.toLowerCase().startsWith("dom"));
 
@@ -119,13 +120,13 @@ describe("the screen's product code", () => {
       `${tui}/input/ and ${tui}/model/ read no clock and arm no timer: take the time as an argument from the caller, and name every wait or limit in ${tui}/model/deadlines.ts.`);
   });
 
-  it(`reaches the Ovis server only through ${tui}/core/ovis-server.ts, and only its worktree routes`, () => {
-    // herdr's New worktree and Delete worktree checkout... run git, which only the Ovis server does: that one
-    // file may call it, on the two checked worktree routes and nothing else
+  it(`reaches the Ovis server only through ${tui}/core/ovis-server.ts, and only its worktree and presence routes`, () => {
+    // herdr's New worktree and Delete worktree checkout... run git, which only the Ovis server does, and the PC keeps its
+    // typing lease shut where the screen is: that one file may call it, on those routes and nothing else
     const doorCode = read(door);
     fail(serverCallsOutside(productCode(), (file) => file === door ? doorCode : read(file)),
-      `The screen talks to herdr-core, and to the Ovis server only in ${tui}/core/ovis-server.ts for the checked worktree calls.`);
-    expect([...doorCode.matchAll(/\/api\/[^`"'\s)]*/g)].map((match) => match[0])).toEqual([WORKTREE_ROUTE]);
+      `The screen talks to herdr-core, and to the Ovis server only in ${tui}/core/ovis-server.ts for the checked worktree calls and its presence.`);
+    expect([...doorCode.matchAll(/\/api\/[^`"'\s)]*/g)].map((match) => match[0])).toEqual([WORKTREE_ROUTE, PRESENCE_ROUTE]);
   });
 
   it("never names the Ovis server's settings", () => {
