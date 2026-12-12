@@ -995,18 +995,14 @@ async function stillAsWeighed(paneId: string, processes: string, screen: string,
 
 /**
  * For a Codex only the kernel shows (#6551), whose folder is only its shell's: `matched` is one of the threads the store's
- * Codex processes hold loaded (loadedRollouts), none of them outside `weighed` (the candidates it was chosen among) shows
- * what the screen shows, a thread of another folder a picker loaded included, and nothing moved since (stillAsWeighed).
+ * Codex processes hold loaded (loadedRollouts), every one of them was among `weighed` (the candidates it was chosen
+ * among), so no thread of another folder a picker loaded can be the one shown, and nothing moved since (stillAsWeighed).
  */
 async function onlyLoadedMatch(read: { paneId: string; processes: string; screen: string; home: string }, matched: string,
   weighed: readonly string[]): Promise<boolean> {
   const loaded = await loadedRollouts(read.home);
-  if (loaded === null || !loaded.has(matched)) return false;
-  try {
-    if ([...loaded.keys()].some((path) => !weighed.includes(path)
-      && matchCodexTranscript(read.screen, [{ path, text: codexHistoryTail(path, 1024 * 1024, read.home) }]) !== null)) return false;
-  } catch { return false; }
-  return stillAsWeighed(read.paneId, read.processes, read.screen, read.home, new Set(loaded.keys()));
+  return loaded !== null && loaded.has(matched) && [...loaded.keys()].every((path) => weighed.includes(path))
+    && await stillAsWeighed(read.paneId, read.processes, read.screen, read.home, new Set(loaded.keys()));
 }
 
 /** How far back from a rollout's end withCutPrompt looks for the prompt its tail read cut off. */
