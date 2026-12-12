@@ -66,22 +66,26 @@ export function ttyForegroundCodex(shellPid: number, proc = "/proc"): { pid: num
 
 /**
  * The store a Codex keeps, as processCodexHome reads it, or where its environment cannot be read, the store the kernel
- * shows it holding locked (lockedCodexHome). null: its environment names no store, so it keeps the default; `unplaced`: nothing it shows says which store it keeps. The stores it can keep: `defaultHome`, and
- * the one each app server it started names (the first Codex of a store starts that store's app server as its child).
+ * shows it holding locked (lockedCodexHome). `home` null: its environment names no store, so it keeps the default;
+ * not `placed`: nothing it shows says which store it keeps. The stores it can keep: `defaultHome`, and the one each
+ * app server it started names (the first Codex of a store starts that store's app server as its child).
  */
-export async function processCodexStore(pid: number, argv: readonly string[] | undefined, defaultHome: string): Promise<string | null | "unplaced"> {
+export async function processCodexStore(pid: number, argv: readonly string[] | undefined, defaultHome: string): Promise<CodexStore> {
   const home = await processCodexHome(pid, argv);
-  if (home !== null || process.platform !== "linux") return home;
+  if (home !== null || process.platform !== "linux") return { placed: true, home };
   // only a running process that refuses the read (EACCES) hides its store; a gone one keeps the answer it had
-  try { readFileSync(`/proc/${pid}/environ`); return null; }
-  catch (error) { if ((error as NodeJS.ErrnoException).code !== "EACCES") return null; }
+  try { readFileSync(`/proc/${pid}/environ`); return { placed: true, home: null }; }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== "EACCES") return { placed: true, home: null }; }
   const servers = await Promise.all(childrenOf("/proc", pid).flatMap((child) => {
     let argv: string[];
     try { argv = readFileSync(`/proc/${child}/cmdline`, "utf8").split("\0"); } catch { return []; }
     return codexAppServerSocket(argv) !== null ? [certainProcessCodexHome(child, argv)] : [];
   }));
-  return lockedCodexHome(pid, [defaultHome, ...servers.filter((server): server is string => server !== null)]) ?? "unplaced";
+  const locked = lockedCodexHome(pid, [defaultHome, ...servers.filter((server): server is string => server !== null)]);
+  return locked === null ? { placed: false } : { placed: true, home: locked };
 }
+
+export type CodexStore = { readonly placed: true; readonly home: string | null } | { readonly placed: false };
 
 /** A held POSIX lock in /proc/locks: its owner, and the device (major, minor, in hex) and inode of the file. */
 const POSIX_LOCK = /^\d+:\s+POSIX\s+\S+\s+(?:READ|WRITE)\s+(\d+)\s+([0-9a-f]+):([0-9a-f]+):(\d+)\s/;

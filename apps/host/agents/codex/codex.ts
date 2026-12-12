@@ -41,7 +41,7 @@ export async function paneCodexHomePlaced(paneId: string, configured?: string, k
     const [first] = (await codexProcessesOf(paneId, known)).list;
     if (first !== undefined) {
       const store = await processCodexStore(first.pid, first.argv, defaultCodexHome());
-      return store === "unplaced" ? { home: defaultCodexHome(), placed: false } : { home: store ?? defaultCodexHome(), placed: true };
+      return store.placed ? { home: store.home ?? defaultCodexHome(), placed: true } : { home: defaultCodexHome(), placed: false };
     }
   } catch {}
   return { home: defaultCodexHome(), placed: false };
@@ -1197,11 +1197,11 @@ export async function codexTranscriptPath(paneId: string, cwd: string, home = de
   if (!attached && agent.unlabelled && codexProcesses.some(({ argv = [] }) => argv.some((arg) => arg === "--remote" || arg.startsWith("--remote=")))) return null;
   const first = codexProcesses[0];
   const store = first === undefined || !(homeUnplaced || homeFromEarlierRead) ? undefined : await processCodexStore(first.pid, first.argv, defaultCodexHome());
-  if (homeUnplaced && store !== undefined && store !== home) return null;
+  if (homeUnplaced && store !== undefined && (!store.placed || store.home !== home)) return null;
   // `home` was placed by the Codex an earlier read named (the caller's, or paneCodexHomePlaced's own): the one seen
   // now must write there too, or another Codex started since with a store of its own would be shown this store's
   // conversation (#2774)
-  if (homeFromEarlierRead && store !== undefined && (store === "unplaced" || (store ?? defaultCodexHome()) !== home)) return null;
+  if (homeFromEarlierRead && store !== undefined && (!store.placed || (store.home ?? defaultCodexHome()) !== home)) return null;
   if (attached) {
     const proof = await tmuxRollout(paneId, home, found);
     if (proof === null) return null;
