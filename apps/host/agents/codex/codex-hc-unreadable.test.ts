@@ -5,15 +5,23 @@
  */
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { Database } from "bun:sqlite";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { processEnviron } from "../../platform/process-env.ts";
+import { processStartIdentity } from "../../platform/process-start.ts";
 import { paneTranscript } from "../../panes/transcript-paths.ts";
-import { lockedCodexHome, ttyForegroundCodex } from "./codex-unreadable.ts";
+import { codexTranscriptPath, paneCodexHomePlaced } from "./codex.ts";
+import { processCodexHome } from "./codex-home.ts";
+import { lockedCodexHome, processCodexStore, ttyForegroundCodex } from "./codex-unreadable.ts";
 import type { SessionSnapshot } from "../../../../packages/protocol/protocol.ts";
 
-interface RecordedProcess { pid: number; stat: { comm: string; state: string; ppid: number; pgrp: number; session: number; tty_nr: number; tpgid: number }; cmdline: string[]; children?: number[] }
+interface RecordedProcess {
+  pid: number;
+  stat: { comm: string; state: string; ppid: number; pgrp: number; session: number; tty_nr: number; tpgid: number; starttime: number };
+  cmdline: string[];
+  children?: number[];
+}
 interface RecordedLock { kind: string; mode: string; file: string; start: string; end: string }
 const recorded = JSON.parse(readFileSync(join(import.meta.dir, "../../fixtures/codex-hc-unreadable-0.177.3.json"), "utf8")) as {
   resumed: { processInfo: unknown; shell: RecordedProcess; tui: RecordedProcess; tuiLocks: RecordedLock[] };
@@ -35,26 +43,58 @@ afterEach(() => rmSync(root, { recursive: true, force: true }));
 function writeProc(proc: string, processes: RecordedProcess[]) {
   for (const { pid, stat, cmdline, children = [] } of processes) {
     mkdirSync(join(proc, String(pid), "task", String(pid)), { recursive: true });
-    writeFileSync(join(proc, String(pid), "stat"), `${pid} (${stat.comm}) ${stat.state} ${stat.ppid} ${stat.pgrp} ${stat.session} ${stat.tty_nr} ${stat.tpgid} 4194560 0 0 0 0 0 0 0 0 20 0 1 0 1\n`);
+    writeFileSync(join(proc, String(pid), "stat"),
+      `${pid} (${stat.comm}) ${stat.state} ${stat.ppid} ${stat.pgrp} ${stat.session} ${stat.tty_nr} ${stat.tpgid} 4194560 0 0 0 0 0 0 0 0 20 0 1 0 ${stat.starttime}\n`);
     writeFileSync(join(proc, String(pid), "cmdline"), cmdline.join("\0"));
     writeFileSync(join(proc, String(pid), "task", String(pid), "children"), children.map((child) => `${child} `).join(""));
   }
 }
 
+const found = (shell: RecordedProcess, tui: RecordedProcess) =>
+  ({ pid: tui.pid, argv: tui.cmdline.slice(0, -1), unreadable: { birth: tui.stat.starttime, shell: shell.pid, shellBirth: shell.stat.starttime } });
+
 describe("the Codex in front of a pane's shell, from the kernel", () => {
-  it("is the tty's foreground group below the shell, not the app server it started in a session of its own", () => {
+  it("is the tty's foreground group leader below the shell, without the app server it started in a session of its own", () => {
     const { shell, tui, appServers } = recorded.ownStoreWithAppServer;
     const proc = join(root, "proc");
     writeProc(proc, [{ ...shell, children: [tui.pid] }, { ...tui, children: appServers.map(({ pid }) => pid) }, ...appServers]);
-    expect(ttyForegroundCodex(shell.pid, proc)).toEqual([{ pid: tui.pid, argv: tui.cmdline.slice(0, -1) }]);
+    expect(ttyForegroundCodex(shell.pid, proc)).toEqual(found(shell, tui));
   });
 
   it("keeps a resumed Codex's arguments", () => {
     const { shell, tui } = recorded.resumed;
     const proc = join(root, "proc");
     writeProc(proc, [{ ...shell, children: [tui.pid] }, tui]);
-    expect(ttyForegroundCodex(shell.pid, proc)).toEqual([{ pid: tui.pid, argv: tui.cmdline.slice(0, -1) }]);
+    expect(ttyForegroundCodex(shell.pid, proc)).toEqual(found(shell, tui));
     expect(tui.cmdline.slice(1, -1)).toEqual(["resume", "--last"]);
+  });
+
+  /** The recorded resumed pane, its foreground leader changed by `leader`, with `member` in the leader's group below it. */
+  function paneWith(leader: { readonly stat?: Partial<RecordedProcess["stat"]>; readonly cmdline?: readonly string[] }, member?: readonly string[]) {
+    const { shell, tui } = recorded.resumed;
+    const child = { pid: tui.pid + 1, stat: { ...tui.stat, ppid: tui.pid }, cmdline: [...(member ?? []), ""] };
+    const proc = join(root, "proc");
+    writeProc(proc, [{ ...shell, children: [tui.pid] },
+      { pid: tui.pid, stat: { ...tui.stat, ...leader.stat }, cmdline: [...(leader.cmdline ?? tui.cmdline)], children: member ? [child.pid] : [] },
+      ...member ? [child] : []]);
+    return ttyForegroundCodex(shell.pid, proc);
+  }
+  const appServer = ["/home/u/.codex/packages/app-server-daemon/releases/0.177.3/bin/codex", "app-server", "--listen", "unix://"];
+
+  it("is the leader alone, not a Codex its group also holds", () => {
+    const { shell, tui } = recorded.resumed;
+    expect(paneWith({}, ["/usr/bin/codex"])).toEqual(found(shell, tui));
+  });
+
+  it.each([
+    ["a program that is no Codex leads it, with a Codex app server in its group", { cmdline: ["/usr/bin/vim", "notes.md", ""] }, appServer],
+    ["its leader runs a Codex command with no TUI", { cmdline: [...appServer, ""] }, undefined],
+    ["its leader does not lead its own group", { stat: { pgrp: recorded.resumed.shell.stat.pgrp } }, undefined],
+    ["its leader runs in another session", { stat: { session: 1 } }, undefined],
+    ["its leader is not below the shell", { stat: { ppid: 1 } }, undefined],
+    ["a process between the shell and its leader cannot be read", { stat: { ppid: 4_000_000 } }, undefined],
+  ] as const)("is none when %s", (_, leader, member) => {
+    expect(paneWith(leader, member)).toBeNull();
   });
 });
 
@@ -96,13 +136,46 @@ describe("the store a Codex holds locked", () => {
     expect(lockedCodexHome(tui.pid + 1, [home], () => both)).toBeNull();
     expect(lockedCodexHome(tui.pid, [home, alt], () => both)).toBeNull();
   });
+
+  it("is none for a lock on the database's -shm file alone", () => {
+    const { tui, tuiLocks } = recorded.resumed;
+    const table = lockTable(tui.pid, tuiLocks.filter(({ file }) => file !== ".codex/state_5.sqlite"), { ".codex": home });
+    writeFileSync(join(home, "state_5.sqlite"), "");
+    expect(lockedCodexHome(tui.pid, [home], () => table)).toBeNull();
+  });
+
+  it.skipIf(process.getuid?.() === 0)("is none while a store it could keep cannot be read", () => {
+    const { tui, tuiLocks } = recorded.resumed;
+    const table = lockTable(tui.pid, tuiLocks, { ".codex": home });
+    const closed = join(root, "closed");
+    mkdirSync(closed);
+    chmodSync(closed, 0o000);
+    try { expect(lockedCodexHome(tui.pid, [closed, home], () => table)).toBeNull(); }
+    finally { chmodSync(closed, 0o700); }
+  });
+});
+
+describe.skipIf(process.platform !== "linux")("the store of a Codex only the kernel shows", () => {
+  it("is none once that process is gone, or its pid names a process started since", async () => {
+    const gone = Bun.spawn(["/bin/sleep", "30"]);
+    const birth = processStartIdentity(gone.pid)!;
+    gone.kill("SIGKILL");
+    await gone.exited;
+    expect(await processCodexStore({ pid: gone.pid, unreadable: { birth } }, home)).toEqual({ placed: false });
+    const other = Bun.spawn(["/bin/sleep", "30"]);
+    try {
+      expect(await processCodexStore({ pid: other.pid, unreadable: { birth: processStartIdentity(other.pid)! - 1 } }, home)).toEqual({ placed: false });
+      // the same process, whose environment can be read: not the Codex that hides it
+      expect(await processCodexStore({ pid: other.pid, unreadable: { birth: processStartIdentity(other.pid)! } }, home)).toEqual({ placed: false });
+    } finally { other.kill("SIGKILL"); }
+  });
 });
 
 /**
  * hc's pane as recorded: an interactive shell in a terminal, `pane.process_info` naming the shell and nothing in front.
  * The stand-in Codex holds the lock the recorded Codex's SQLite holds on its store (a POSIX read lock on state_5.sqlite
- * over SQLite's shared range) and then makes itself non-dumpable, as Codex
- * 0.177 does when it sees OSC7577_TOKEN; it can also start an app server of its store in a session of its own.
+ * over SQLite's shared range) and then makes itself non-dumpable, as Codex 0.177 does when it sees OSC7577_TOKEN; it
+ * can also start an app server of its store in a session of its own, or wait for a line before it hides.
  */
 describe.skipIf(process.platform !== "linux" || process.getuid?.() === 0)("a pane whose Codex hc cannot read (#6551)", () => {
   const standIn = `
@@ -118,6 +191,10 @@ describe.skipIf(process.platform !== "linux" || process.getuid?.() === 0)("a pan
     flock.writeBigInt64LE(1073741826n, 8);
     flock.writeBigInt64LE(510n, 16);
     if (symbols.fcntl(openSync(store + "/state_5.sqlite", "r"), 6, ptr(flock)) !== 0) throw new Error("F_SETLK");
+    if (process.env.STANDIN_HOLD) {
+      console.log("LOCKED");
+      await new Promise((resolve) => process.stdin.once("data", resolve));
+    }
     if (server) {
       const child = Bun.spawn(["setsid", "/bin/bash", "-c", 'exec -a "$0" "$1" -e "process.stdout.write(String(1)); setInterval(() => {}, 1 << 30)" app-server --listen unix://', server + "/codex", process.execPath],
         { env: { ...process.env, CODEX_HOME: store }, stdin: "ignore", stdout: "pipe", stderr: "ignore" });
@@ -127,6 +204,15 @@ describe.skipIf(process.platform !== "linux" || process.getuid?.() === 0)("a pan
     }
     if (symbols.prctl(4, 0, 0, 0, 0) !== 0) throw new Error("PR_SET_DUMPABLE");
     console.log("READY");
+    setInterval(() => {}, 1 << 30);
+  `;
+  /** What Codex's app server does for each thread it loads: a write flock on thread-writer-locks/<thread>.lock, held open. */
+  const loader = `
+    import { openSync } from "node:fs";
+    import { dlopen, FFIType } from "bun:ffi";
+    const { symbols } = dlopen("libc.so.6", { flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 } });
+    for (const file of process.argv.slice(2)) if (symbols.flock(openSync(file, "w"), 2) !== 0) throw new Error("LOCK_EX");
+    console.log("LOADED");
     setInterval(() => {}, 1 << 30);
   `;
   let started: number[];
@@ -139,6 +225,7 @@ describe.skipIf(process.platform !== "linux" || process.getuid?.() === 0)("a pan
     started = [];
     screen = recorded.screen.text;
     writeFileSync(join(root, "stand-in.ts"), standIn);
+    writeFileSync(join(root, "loader.ts"), loader);
     const socket = join(root, "herdr.sock");
     process.env["HERDR_SOCKET"] = socket;
     process.env["CODEX_HOME"] = home;
@@ -170,46 +257,78 @@ describe.skipIf(process.platform !== "linux" || process.getuid?.() === 0)("a pan
     }
   });
 
-  /** One recorded rollout in `store`, as a conversation of the pane's folder; `id` renames its thread. */
-  function storeRollout(store: string, text: string, id?: string): string {
+  /** One recorded rollout in `store`, as a conversation of `cwd` (the pane's folder); `id` renames its thread. */
+  function storeRollout(store: string, text: string, id?: string, cwd = root): string {
     const [meta, ...rest] = (id === undefined ? text : text.replaceAll(JSON.parse(text.slice(0, text.indexOf("\n"))).payload.id, id)).split("\n");
     const header = JSON.parse(meta!) as { payload: { id: string; cwd: string } };
-    header.payload.cwd = root;
+    header.payload.cwd = cwd;
     const file = join(store, "sessions", "2026", "12", "12", `rollout-2026-12-12T15-24-07-${header.payload.id}.jsonl`);
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, [JSON.stringify(header), ...rest].join("\n"));
     const db = new Database(join(store, "state_5.sqlite"));
     db.exec("CREATE TABLE IF NOT EXISTS threads (id TEXT, rollout_path TEXT, cwd TEXT, archived INTEGER, agent_role TEXT, created_at INTEGER, updated_at INTEGER, source TEXT)");
-    db.query("INSERT INTO threads VALUES (?, ?, ?, 0, NULL, 2, 2, 'cli')").run(header.payload.id, file, root);
+    db.query("INSERT INTO threads VALUES (?, ?, ?, 0, NULL, 2, 2, 'cli')").run(header.payload.id, file, cwd);
     db.close();
     return file;
   }
 
-  /** The pane's shell, in a terminal, running `name` (a stand-in holding `store`) in front; `READY` once it is unreadable. */
-  async function paneRunning(name: string | null, store = home, server = false): Promise<number | null> {
+  /** The threads of these rollouts loaded, as the store's app server keeps every thread a TUI shows. */
+  async function loaded(store: string, rollouts: string[]) {
+    mkdirSync(join(store, "thread-writer-locks"), { recursive: true });
+    const locks = rollouts.map((rollout) => join(store, "thread-writer-locks", `${basename(rollout).slice(-42, -6)}.lock`));
+    const holder = Bun.spawn([process.execPath, join(root, "loader.ts"), ...locks], { stdin: "ignore", stdout: "pipe", stderr: "inherit" });
+    started.push(holder.pid);
+    const { value } = await holder.stdout.getReader().read();
+    expect(new TextDecoder().decode(value)).toBe("LOADED\n");
+  }
+
+  /**
+   * The pane's shell, in a terminal, running `name` (a stand-in holding `store`) in front; resolves once it is unreadable.
+   * `env`: assignments its command line starts with; `whileReadable`: run before the stand-in hides itself.
+   */
+  async function paneRunning(name: string | null, store = home,
+    options: { server?: boolean; env?: string; whileReadable?: (pid: number, argv: string[]) => Promise<void> } = {}): Promise<number | null> {
     let shown = "";
-    const want = name === null ? "$ " : "READY";
-    const ready = Promise.withResolvers<void>();
+    const waits: { text: string; resolve: () => void }[] = [];
     const decoder = new TextDecoder();
     const shell = Bun.spawn(["/bin/sh", "-i"], {
       cwd: root, env: { ...process.env, PS1: "$ ", ENV: "" },
-      terminal: { cols: 80, rows: 24, data(_terminal, bytes) { shown += decoder.decode(bytes, { stream: true }); if (shown.includes(want)) ready.resolve(); } },
+      terminal: { cols: 80, rows: 24, data(_terminal, bytes) {
+        shown += decoder.decode(bytes, { stream: true });
+        for (const wait of waits) if (shown.includes(wait.text)) wait.resolve();
+      } },
     });
     started.push(shell.pid);
     shellPid = shell.pid;
-    if (name !== null) {
-      mkdirSync(join(root, "server"), { recursive: true });
-      shell.terminal!.write(`/bin/bash -c 'exec -a "$0" "$1" "$2" "$3" "$4"' ${join(root, name)} ${process.execPath} ${join(root, "stand-in.ts")} ${store}${server ? ` ${join(root, "server")}` : ""}\n`);
+    const ended = shell.exited.then(() => { throw new Error(`the pane's shell ended: ${shown}`); });
+    const until = (text: string) => {
+      const wait = Promise.withResolvers<void>();
+      waits.push({ text, resolve: wait.resolve });
+      if (shown.includes(text)) wait.resolve();
+      return Promise.race([wait.promise, ended]);
+    };
+    if (name === null) {
+      await until("$ ");
+      return null;
     }
-    await Promise.race([ready.promise, shell.exited.then(() => { throw new Error(`the pane's shell ended: ${shown}`); })]);
+    mkdirSync(join(root, "server"), { recursive: true });
+    const env = `${options.env ?? ""}${options.whileReadable ? " STANDIN_HOLD=1" : ""}`;
+    shell.terminal!.write(`${env} /bin/bash -c 'exec -a "$0" "$1" "$2" "$3" "$4"' ${join(root, name)} ${process.execPath} ${join(root, "stand-in.ts")} ${store}${options.server ? ` ${join(root, "server")}` : ""}\n`);
+    const front = () => Number(readFileSync(`/proc/${shell.pid}/task/${shell.pid}/children`, "utf8").trim().split(" ")[0]);
+    if (options.whileReadable) {
+      await until("LOCKED");
+      const argv = readFileSync(`/proc/${front()}/cmdline`, "utf8").split("\0").slice(0, -1);
+      await options.whileReadable(front(), argv);
+      shell.terminal!.write("\n");
+    }
+    await until("READY");
     for (const [, pid] of shown.matchAll(/SERVER (\d+)/g)) started.push(Number(pid));
-    if (name === null) return null;
-    const [front] = readFileSync(`/proc/${shell.pid}/task/${shell.pid}/children`, "utf8").trim().split(" ").map(Number);
-    started.push(front!);
+    const pid = front();
+    started.push(pid);
     // as recorded: Codex is the terminal's foreground group, and its environment cannot be read
-    expect(Number(readFileSync(`/proc/${shell.pid}/stat`, "utf8").split(") ")[1]!.split(" ")[5])).toBe(front!);
-    expect(processEnviron(front!)).toBeNull();
-    return front!;
+    expect(Number(readFileSync(`/proc/${shell.pid}/stat`, "utf8").split(") ")[1]!.split(" ")[5])).toBe(pid);
+    expect(processEnviron(pid)).toBeNull();
+    return pid;
   }
 
   const snapshot = (): SessionSnapshot => ({ panes: [{ pane_id: root, workspace_id: root, tab_id: root, terminal_id: root, agent: "codex", cwd: root, agent_status: "idle", focused: false, revision: 0 }],
@@ -217,7 +336,7 @@ describe.skipIf(process.platform !== "linux" || process.getuid?.() === 0)("a pan
 
   it("reads the conversation the pane shows, of the store its Codex holds", async () => {
     const shown = storeRollout(home, recorded.rollouts.w80);
-    storeRollout(home, recorded.rollouts.wpane);
+    await loaded(home, [shown, storeRollout(home, recorded.rollouts.wpane)]);
     await paneRunning("codex");
     expect(await paneTranscript(root, undefined, snapshot())).toMatchObject({ source: "codex-transcript", path: shown, codexHome: home });
   }, 20_000);
@@ -226,7 +345,8 @@ describe.skipIf(process.platform !== "linux" || process.getuid?.() === 0)("a pan
     const alt = join(root, "alt");
     const shown = storeRollout(alt, recorded.rollouts.w80);
     storeRollout(home, recorded.rollouts.wpane);
-    await paneRunning("codex", alt, true);
+    await loaded(alt, [shown]);
+    await paneRunning("codex", alt, { server: true });
     expect(await paneTranscript(root, undefined, snapshot())).toMatchObject({ source: "codex-transcript", path: shown, codexHome: alt });
   }, 20_000);
 
@@ -242,5 +362,30 @@ describe.skipIf(process.platform !== "linux" || process.getuid?.() === 0)("a pan
     if (store !== home) storeRollout(store, recorded.rollouts.wpane);
     await paneRunning(name, store);
     await expect(paneTranscript(root, undefined, snapshot())).rejects.toMatchObject({ message: "no_session_path" });
+  }, 20_000);
+
+  it("shows the terminal when a thread of another folder that shows the same is loaded too", async () => {
+    const shown = storeRollout(home, recorded.rollouts.w80);
+    await loaded(home, [shown, storeRollout(home, recorded.rollouts.w80, "01a26ada-b577-73d2-a920-1547970b85d2", join(dirname(root), "another-folder"))]);
+    await paneRunning("codex");
+    await expect(paneTranscript(root, undefined, snapshot())).rejects.toMatchObject({ message: "no_session_path" });
+  }, 20_000);
+
+  it("takes no store an earlier read of the same pid and arguments named, only the one it holds", async () => {
+    const alt = join(root, "alt");
+    await loaded(alt, [storeRollout(alt, recorded.rollouts.w80)]);
+    storeRollout(home, recorded.rollouts.wpane);
+    await paneRunning("codex", home, { env: `CODEX_HOME=${alt}`, whileReadable: async (pid, argv) => expect(await processCodexHome(pid, argv)).toBe(alt) });
+    await expect(paneTranscript(root, undefined, snapshot())).rejects.toMatchObject({ message: "no_session_path" });
+  }, 20_000);
+
+  it("gives a queue lookup that checks no store nothing from a store its Codex is not proven to hold", async () => {
+    await loaded(home, [storeRollout(home, recorded.rollouts.w80)]);
+    storeRollout(join(root, "elsewhere"), recorded.rollouts.wpane);
+    await paneRunning("codex", join(root, "elsewhere"));
+    const store = await paneCodexHomePlaced(root);
+    expect(store).toEqual({ home, placed: false });
+    // as the collapsed queue's lookup read it before (panes/prompt-read.ts): no store check asked for
+    expect(await codexTranscriptPath(root, root, store.home, undefined, false, false)).toBeNull();
   }, 20_000);
 });

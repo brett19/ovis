@@ -9,7 +9,7 @@ import { servedConversations } from "../../approvals/codex.ts";
 import { launchFolder } from "../../approvals/codex-server-wire.ts";
 import { codexAppServerSocket, type CodexConversationMode, isCodexExecutable, optionValue } from "./codex-executable.ts";
 import { tmuxCodexProcess, tmuxWrapper } from "./tmux-terminal.ts";
-import { ttyForegroundCodex } from "./codex-unreadable.ts";
+import { ttyForegroundCodex, unreadableKey } from "./codex-unreadable.ts";
 import { codexUnixPeer } from "./codex-unix-peer.ts";
 import { descriptorTargets, sameDescriptors, socketInodes } from "../../platform/unix-peer.ts";
 import { recentProcessTable } from "../common/agent-processes.ts";
@@ -37,7 +37,7 @@ export async function codexProcessesOf(
   known?: ProcessInfo | null,
   platform = process.platform,
   table: () => Promise<ProcessRow[]> = recentProcessTable,
-): Promise<{ list: { pid: number; argv?: string[]; argvState?: CodexConversationMode }[]; key: string }> {
+): Promise<{ list: { pid: number; argv?: string[]; argvState?: CodexConversationMode; unreadable?: { birth: number } }[]; key: string }> {
   const processInfo = known !== undefined ? known ?? undefined : await paneProcessInfo(paneId);
   if (tmuxWrapper(processInfo)) {
     const attached = await tmuxCodexProcess(processInfo);
@@ -67,8 +67,8 @@ export async function codexProcessesOf(
   // the runtime names nothing in front of a shell it reports: a Codex there may be one it cannot read (#6551)
   if (list.length === 0 && platform === "linux" && (processInfo?.foreground_processes ?? []).length === 0) {
     const shell = processInfo?.shell_pid;
-    const front = typeof shell === "number" && Number.isSafeInteger(shell) && shell > 1 ? ttyForegroundCodex(shell) : [];
-    if (front.length > 0) return { list: front, key: front.map((process) => process.pid).sort((left, right) => left - right).join(",") };
+    const front = typeof shell === "number" && Number.isSafeInteger(shell) && shell > 1 ? ttyForegroundCodex(shell) : null;
+    if (front !== null) return { list: [front], key: unreadableKey(front) };
   }
   if (list.length === 0) {
     const nested = await kiroCodexProcess(processInfo);

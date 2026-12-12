@@ -16,7 +16,7 @@ import { type CodexFirstExchangeCandidate, normalizePrompt, codexExchanges, disp
 import { HELD_THREAD_LIMIT, heldThreadIds, tailSaid, scanSaid, HISTORY_BYTES, shownAnswers } from "./codex-held-threads.ts";
 import { rolloutHeader, ROLLOUT_NAME, codexPeersIn, storedCwdCondition, storeRolloutPath, compressedRollout, codexRolloutPath } from "./codex-rollout-paths.ts";
 import { CodexStoreChanged, openCodexStore, storeUnchanged, certainProcessCodexHome, interactive } from "./codex-home.ts";
-import { processCodexStore } from "./codex-unreadable.ts";
+import { processCodexStore, UNREADABLE_KEY } from "./codex-unreadable.ts";
 import { codexProcessesOf, codexAgentInfo, openRollouts, ownServerRollout, servedRollouts, tmuxRollout } from "./codex-processes.ts";
 import { type CodexThreadRow, SHORT_THREAD_LIMIT, safeShortThreads, withoutOtherCodexStores, reportedRollout } from "./codex-thread-owners.ts";
 import { footedAnswerMatches, footedTailTranscript, footedShortTranscript, footedTurnOwner } from "./codex-footed.ts";
@@ -40,7 +40,7 @@ export async function paneCodexHomePlaced(paneId: string, configured?: string, k
     // started with another CODEX_HOME writes to a store that is not this pane's conversation
     const [first] = (await codexProcessesOf(paneId, known)).list;
     if (first !== undefined) {
-      const store = await processCodexStore(first.pid, first.argv, defaultCodexHome());
+      const store = await processCodexStore(first, defaultCodexHome());
       return store.placed ? { home: store.home ?? defaultCodexHome(), placed: true } : { home: defaultCodexHome(), placed: false };
     }
   } catch {}
@@ -993,6 +993,22 @@ async function stillAsWeighed(paneId: string, processes: string, screen: string,
   } catch { return false; }
 }
 
+/**
+ * For a Codex only the kernel shows (#6551), whose folder is only its shell's: `matched` is one of the threads the store's
+ * Codex processes hold loaded (loadedRollouts), none of them outside `weighed` (the candidates it was chosen among) shows
+ * what the screen shows, a thread of another folder a picker loaded included, and nothing moved since (stillAsWeighed).
+ */
+async function onlyLoadedMatch(read: { paneId: string; processes: string; screen: string; home: string }, matched: string,
+  weighed: readonly string[]): Promise<boolean> {
+  const loaded = await loadedRollouts(read.home);
+  if (loaded === null || !loaded.has(matched)) return false;
+  try {
+    if ([...loaded.keys()].some((path) => !weighed.includes(path)
+      && matchCodexTranscript(read.screen, [{ path, text: codexHistoryTail(path, 1024 * 1024, read.home) }]) !== null)) return false;
+  } catch { return false; }
+  return stillAsWeighed(read.paneId, read.processes, read.screen, read.home, new Set(loaded.keys()));
+}
+
 /** How far back from a rollout's end withCutPrompt looks for the prompt its tail read cut off. */
 const CUT_PROMPT_BYTES = 16 * 1024 * 1024;
 /**
@@ -1136,9 +1152,24 @@ export type CodexTranscript = { path: string; how: "served" | "held" | "inferred
  * (#896). What still ties it to the pane is that Codex keeps it loaded, as it does every
  * conversation a TUI shows: when nothing of this folder tells, the screen is matched against
  * all of them (loadedConversation).
+ *
+ * A Codex only the kernel shows (ttyForegroundCodex, #6551) holds its answer only while the same process stays in front
+ * on the store it was proven to hold: both are read again once its conversation was chosen.
  */
 export async function codexTranscriptPath(paneId: string, cwd: string, home = defaultCodexHome(), panes?: HerdrPane[], homeUnplaced = false, homeFromEarlierRead = false,
   proofs?: Map<string, string>): Promise<CodexTranscript | null> {
+  const read = { processes: "" };
+  const found = await weighedTranscriptPath(paneId, cwd, home, panes, homeUnplaced, homeFromEarlierRead, proofs, read);
+  if (found === null || !read.processes.startsWith(UNREADABLE_KEY)) return found;
+  const now = await codexProcessesOf(paneId).catch(() => null);
+  const first = now?.list[0];
+  if (now?.key !== read.processes || first === undefined) return null;
+  const store = await processCodexStore(first, defaultCodexHome());
+  return store.placed && store.home === home ? found : null;
+}
+
+async function weighedTranscriptPath(paneId: string, cwd: string, home: string, panes: HerdrPane[] | undefined, homeUnplaced: boolean,
+  homeFromEarlierRead: boolean, proofs: Map<string, string> | undefined, read: { processes: string }): Promise<CodexTranscript | null> {
   if (panes !== undefined) {
     const open = new Set(panes.map((pane) => pane.pane_id));
     for (const pane of [...boundRollouts.keys()]) if (!open.has(pane)) boundRollouts.delete(pane);
@@ -1155,6 +1186,7 @@ export async function codexTranscriptPath(paneId: string, cwd: string, home = de
   // bind a conversation to the wrong one
   const found = await openRollouts(paneId, home, agent.processRead?.info);
   const { codexProcesses, processes, open, held } = found;
+  read.processes = processes;
   if (codexProcesses.length === 0) return null;
   const attached = processes.startsWith("tmux:");
   // Windows lists no process's open files: the Restart Manager proves the one rollout of the store the pane's Codex
@@ -1196,8 +1228,10 @@ export async function codexTranscriptPath(paneId: string, cwd: string, home = de
   // holds is proof of it, by the id its command line resumed or by an answer both happen to hold
   if (!attached && agent.unlabelled && codexProcesses.some(({ argv = [] }) => argv.some((arg) => arg === "--remote" || arg.startsWith("--remote=")))) return null;
   const first = codexProcesses[0];
-  const store = first === undefined || !(homeUnplaced || homeFromEarlierRead) ? undefined : await processCodexStore(first.pid, first.argv, defaultCodexHome());
-  if (homeUnplaced && store !== undefined && (!store.placed || store.home !== home)) return null;
+  const recovered = first?.unreadable !== undefined;
+  const store = first === undefined || !(homeUnplaced || homeFromEarlierRead || recovered) ? undefined : await processCodexStore(first, defaultCodexHome());
+  // a Codex only the kernel shows writes to the store it is proven to hold, whatever an earlier read placed
+  if ((homeUnplaced || recovered) && store !== undefined && (!store.placed || store.home !== home)) return null;
   // `home` was placed by the Codex an earlier read named (the caller's, or paneCodexHomePlaced's own): the one seen
   // now must write there too, or another Codex started since with a store of its own would be shown this store's
   // conversation (#2774)
@@ -1322,6 +1356,10 @@ export async function codexTranscriptPath(paneId: string, cwd: string, home = de
         return null;
       }
     }
+    if (recovered && screen !== null && !await onlyLoadedMatch({ paneId, processes, screen: screen.text, home }, matched, paths)) {
+      boundRollouts.delete(paneId);
+      return null;
+    }
     boundRollouts.delete(paneId);
     boundRollouts.set(paneId, { processes, path: matched, at: Date.now(), screen: bindingScreen(screen?.text ?? ""), ...(matched === titledElsewhere ? { titled: true } : {}) });
     if (boundRollouts.size > 64) boundRollouts.delete(boundRollouts.keys().next().value!);
@@ -1332,6 +1370,7 @@ export async function codexTranscriptPath(paneId: string, cwd: string, home = de
     const tied = await lastTurnConversation(paneId, processes, screen.text, candidates, resumedPath, folderRollouts, home, crowded);
     if (tied !== null) {
       if (!await stillAsWeighed(paneId, processes, screen.text, home, tied.known)) return null;
+      if (recovered && !await onlyLoadedMatch({ paneId, processes, screen: screen.text, home }, tied.found, paths)) return null;
       if (boundHere !== undefined && boundHere.path !== tied.found) boundRollouts.delete(paneId);
       return { path: tied.found, how: "inferred" };
     }
