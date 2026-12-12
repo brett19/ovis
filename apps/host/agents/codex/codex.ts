@@ -48,12 +48,13 @@ export async function paneCodexHomePlaced(paneId: string, configured?: string, k
 }
 
 /**
- * Whether the pane's Codex now is one only the kernel shows (#6551), or cannot be read at all: nothing an earlier read
- * of the pane resolved stands for it, as its store and conversation are proven on each read (codexTranscriptPath).
+ * The key of the Codex processes the runtime reports in the pane now (codexProcessesOf), or "" when it reports none:
+ * none in front, one only the kernel shows (#6551), or no read at all. An empty key matches no earlier read's, as the
+ * store and conversation of such a Codex are proven on each read (codexTranscriptPath).
  */
-export async function paneCodexRecovered(paneId: string): Promise<boolean> {
+export async function paneCodexReportedKey(paneId: string): Promise<string> {
   const now = await codexProcessesOf(paneId).catch(() => null);
-  return now === null || now.list[0]?.unreadable !== undefined;
+  return now === null || now.list[0]?.unreadable !== undefined ? "" : now.key;
 }
 
 /** The thread a rollout file's name carries (ROLLOUT_NAME), in lower case, or null for another name. */

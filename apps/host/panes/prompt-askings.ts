@@ -202,8 +202,11 @@ export async function openCodePaneOn(paneId: string, sessionID: string, openCode
   return !!live && live.agent === "opencode" && opencodeSessionId(live) === sessionID;
 }
 
-/** Each pane's rollout, resolved for its collapsed queue: a poll every 2s would otherwise redo it. */
-export const queueRollouts = new Map<string, { path: string | null; at: number }>();
+/**
+ * Each pane's rollout, resolved for its collapsed queue: a poll every 2s would otherwise redo it. `processes`: the key
+ * of the Codex processes the runtime reported for that resolution (paneCodexReportedKey), "" for none.
+ */
+export const queueRollouts = new Map<string, { path: string | null; at: number; processes: string }>();
 export const QUEUE_ROLLOUT_MS = 15_000;
 
 /** when each pane's unread Antigravity question was first seen */
