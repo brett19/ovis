@@ -4,6 +4,7 @@ import { labelledAgent } from "../../../packages/protocol/supported-agents.ts";
 import { ompTranscriptPath, paneRunsOmo } from "./transcript-paths.ts";
 import { ConversationNotStarted } from "../agents/common/conversation-shared.ts";
 import { codexTranscriptPath, paneCodexHomePlaced, unansweredCodexQuestions } from "../agents/codex/codex.ts";
+import { paneReportedIdentity } from "../agents/codex/codex-processes.ts";
 import { HerdrError, paneRead, paneScrollInfo } from "../herdr/client.ts";
 import { admitted, ovisWriter, sendKeys } from "../terminal/input-ledger.ts";
 import { piTranscriptPath } from "../agents/pi/pi.ts";
@@ -646,14 +647,14 @@ export async function readKnownPrompt(
     }
   }
   if (count === 0 || !pane.cwd) return { prompt, screen, inputUnverified, ...(settled ? { settled } : {}) };
-  let rollout = queueRollouts.get(paneId);
-  if (!rollout || Date.now() - rollout.at > QUEUE_ROLLOUT_MS) {
+  const kept = queueRollouts.get(paneId);
+  let rollout = kept !== undefined && kept.identity !== null && Date.now() - kept.at <= QUEUE_ROLLOUT_MS
+    && await paneReportedIdentity(paneId) === kept.identity ? kept : undefined;
+  if (rollout === undefined) {
     const store = await paneCodexHomePlaced(paneId, codexHome);
-    const made = { reported: false };
+    const made: { identity: string | null } = { identity: null };
     const path = (await codexTranscriptPath(paneId, pane.cwd, store.home, undefined, !store.placed, store.placed && !codexHome, undefined, made))?.path ?? null;
-    // only an answer from a Codex the runtime reports stands for the next reads: one only the kernel shows (#6551), or
-    // none, is resolved again on each (kept here, already stale, for openQueuedQuestion alone)
-    rollout = { path, at: made.reported ? Date.now() : -Infinity };
+    rollout = { path, at: Date.now(), identity: made.identity };
     queueRollouts.set(paneId, rollout);
     if (queueRollouts.size > 64) queueRollouts.delete(queueRollouts.keys().next().value!);
   }

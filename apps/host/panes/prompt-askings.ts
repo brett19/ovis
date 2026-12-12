@@ -202,8 +202,12 @@ export async function openCodePaneOn(paneId: string, sessionID: string, openCode
   return !!live && live.agent === "opencode" && opencodeSessionId(live) === sessionID;
 }
 
-/** Each pane's rollout, resolved for its collapsed queue: a poll every 2s would otherwise redo it. */
-export const queueRollouts = new Map<string, { path: string | null; at: number }>();
+/**
+ * Each pane's rollout, resolved for its collapsed queue: a poll every 2s would otherwise redo it. `identity` is the
+ * reportedIdentity of the Codex its lookup used: a read reuses it only while that same Codex is in front. One with none
+ * (a Codex only the kernel shows, or none) is kept for openQueuedQuestion alone.
+ */
+export const queueRollouts = new Map<string, { path: string | null; at: number; identity: string | null }>();
 export const QUEUE_ROLLOUT_MS = 15_000;
 
 /** when each pane's unread Antigravity question was first seen */

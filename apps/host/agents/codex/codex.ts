@@ -1150,14 +1150,15 @@ export type CodexTranscript = { path: string; how: "served" | "held" | "inferred
  * all of them (loadedConversation).
  *
  * A Codex only the kernel shows (ttyForegroundCodex, #6551) holds its answer only while the same process stays in front
- * on the store it was proven to hold: both are read again once its conversation was chosen. `made.reported` tells whether
- * the answer came from Codex processes the runtime reports: false for one only the kernel shows, or for none at all.
+ * on the store it was proven to hold: both are read again once its conversation was chosen. `made.identity` is the
+ * reportedIdentity of the Codex processes this answer came from, as read for it: null for one only the kernel shows, or
+ * for none at all.
  */
 export async function codexTranscriptPath(paneId: string, cwd: string, home = defaultCodexHome(), panes?: HerdrPane[], homeUnplaced = false, homeFromEarlierRead = false,
-  proofs?: Map<string, string>, made?: { reported: boolean }): Promise<CodexTranscript | null> {
-  const read = { processes: "" };
+  proofs?: Map<string, string>, made?: { identity: string | null }): Promise<CodexTranscript | null> {
+  const read: { processes: string; identity: string | null } = { processes: "", identity: null };
   const found = await weighedTranscriptPath(paneId, cwd, home, panes, homeUnplaced, homeFromEarlierRead, proofs, read);
-  if (made !== undefined) made.reported = read.processes !== "" && !read.processes.startsWith(UNREADABLE_KEY);
+  if (made !== undefined) made.identity = read.identity;
   if (found === null || !read.processes.startsWith(UNREADABLE_KEY)) return found;
   const now = await codexProcessesOf(paneId).catch(() => null);
   const first = now?.list[0];
@@ -1167,7 +1168,7 @@ export async function codexTranscriptPath(paneId: string, cwd: string, home = de
 }
 
 async function weighedTranscriptPath(paneId: string, cwd: string, home: string, panes: HerdrPane[] | undefined, homeUnplaced: boolean,
-  homeFromEarlierRead: boolean, proofs: Map<string, string> | undefined, read: { processes: string }): Promise<CodexTranscript | null> {
+  homeFromEarlierRead: boolean, proofs: Map<string, string> | undefined, read: { processes: string; identity: string | null }): Promise<CodexTranscript | null> {
   if (panes !== undefined) {
     const open = new Set(panes.map((pane) => pane.pane_id));
     for (const pane of [...boundRollouts.keys()]) if (!open.has(pane)) boundRollouts.delete(pane);
@@ -1185,6 +1186,7 @@ async function weighedTranscriptPath(paneId: string, cwd: string, home: string, 
   const found = await openRollouts(paneId, home, agent.processRead?.info);
   const { codexProcesses, processes, open, held } = found;
   read.processes = processes;
+  read.identity = found.identity;
   if (codexProcesses.length === 0) return null;
   const attached = processes.startsWith("tmux:");
   // Windows lists no process's open files: the Restart Manager proves the one rollout of the store the pane's Codex

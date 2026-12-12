@@ -459,6 +459,28 @@ describe.skipIf(process.platform !== "linux" || process.getuid?.() === 0)("a pan
     expect(await queuedRead()).toEqual({ question: "Which seed?", resolved: 0 });
   }, 30_000);
 
+  it("gives the hidden Codex back in front its own question, not the one the runtime reported a moment ago", async () => {
+    const { elsewhere, seed } = await queueOfRecoveredCodex();
+    reported = reportedCodex(elsewhere, seed);
+    expect(await queuedRead()).toEqual({ question: "Which seed?", resolved: 1 });
+    // within the lookup's 15 seconds the runtime names nothing again, and the hidden Codex is still in front
+    reported = [];
+    expect(await queuedRead()).toEqual({ question: "Which split?", resolved: 1 });
+  }, 30_000);
+
+  it("gives each Codex the runtime reports in turn its own question", async () => {
+    const { elsewhere, seed } = await queueOfRecoveredCodex();
+    reported = reportedCodex(elsewhere, seed);
+    expect(await queuedRead()).toEqual({ question: "Which seed?", resolved: 1 });
+    // within the lookup's 15 seconds another Codex the runtime reports comes to the front, on a store of its own
+    const third = join(root, "third");
+    const fold = storeRollout(third, `${recorded.rollouts.wpane.trimEnd()}\n${JSON.stringify({ type: "response_item", payload: { type: "function_call",
+      name: "request_user_input_async", call_id: "call_3", arguments: JSON.stringify({ questions: [{ title: "Which fold?", options: ["train", "test"] }] }) } })}\n`,
+      "01a26ada-b577-73d2-a920-1547970b85f3");
+    reported = reportedCodex(third, fold);
+    expect(await queuedRead()).toEqual({ question: "Which fold?", resolved: 1 });
+  }, 30_000);
+
   it("gives a Codex the runtime reports no question of one only the kernel showed while a read sampled it once", async () => {
     const { elsewhere, seed } = await queueOfRecoveredCodex();
     // the runtime names B for the read's first ask alone; the store, the conversation and every check after it find the

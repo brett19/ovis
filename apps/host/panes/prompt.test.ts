@@ -4837,6 +4837,8 @@ describe("an answer and the menu it was made for", () => {
     hermesArgv?: readonly string[];
     /** told of each look at the pane's foreground (pane.process_info), before it is answered */
     onProcessInfo?: (() => void) | undefined;
+    /** a Codex pane's Codex, a process that runs (its start is read); otherwise a pid no process has */
+    codexPid?: number;
   }
 
   async function withPane(agent: string, status: string, screen: string, run: (pane: Pane) => Promise<void>): Promise<void> {
@@ -4883,7 +4885,7 @@ describe("an answer and the menu it was made for", () => {
             : pane.agent === "hermes" ? [pane.hermesStopped ? { pid: 4100, argv: ["/bin/zsh"] } : { pid: 4444, argv: pane.hermesArgv ?? ["/usr/local/bin/hermes"] }]
             : pane.agent === "kiro" ? [{ pid: 4545, argv: ["kiro-cli", "chat"] }]
             // a Codex pane runs Codex: its rollout is read only while one does
-            : pane.agent === "codex" ? [{ pid: 2147483647, argv: ["/usr/bin/codex"] }] : [] } });
+            : pane.agent === "codex" ? [{ pid: pane.codexPid ?? 2147483647, argv: ["/usr/bin/codex"] }] : [] } });
         }
         if (request.method === "pane.get") return answer({ pane: { pane_id: "p_1", agent: pane.agent, agent_status: pane.status } });
         if (request.method === "agent.get" && pane.agentUnanswered) return;
@@ -7550,48 +7552,53 @@ Enter to select · ↑/↓ to navigate · Esc to cancel
     const item = (payload: unknown) => `${JSON.stringify({ type: "response_item", payload })}\n`;
     const ask = (call: string, count = 1) => item({ type: "function_call", name: "request_user_input_async", call_id: call, arguments: JSON.stringify({ questions: Array.from({ length: count }, () => ({ title: "Which split?", options: ["train", "test"] })) }) });
     await withPane("codex", "working", collapsed, async (pane) => {
-      const home = join(pane.root, "codex");
-      mkdirSync(join(home, "sessions"), { recursive: true });
-      pane.rollout = join(home, "sessions", "rollout.jsonl");
-      pane.cwd = pane.root;
-      writeFileSync(pane.rollout, `${JSON.stringify({ type: "session_meta", payload: { id: "t", source: "cli" } })}\n${item({ type: "message", role: "assistant", content: [{ type: "output_text", text: said }] })}${ask("call_1", 2)}`);
-      const queued = (await card(home))!;
-      expect(queued.queued).toBe("collapsed");
-      let reads = 0;
-      pane.onRead = () => { reads += 1; if (reads === 2) pane.screen = open(0); };
-      expect(await answer(queued.id, { option_index: 1 }, { codexHome: home })).toEqual({ status: 409, code: "prompt_changed" });
-      expect(pane.sent).toEqual([]);
-      pane.screen = collapsed;
-      pane.onRead = undefined;
-      expect((await card(home))!.id).toBe(queued.id);
-      const abort = new AbortController();
-      reads = 0;
-      pane.onRead = () => { reads += 1; if (reads === 2) abort.abort(); };
-      expect((await answer(queued.id, { option_index: 1 }, { signal: abort.signal, codexHome: home })).status).toBe(409);
-      expect(pane.sent).toEqual([]);
-      pane.onRead = undefined;
-      expect((await card(home))!.id).toBe(queued.id);
-      let at = 0;
-      pane.onSent = (sent) => {
-        if (sent === "alt+up") pane.screen = open(0);
-        if (sent === "down") {
-          at += 1;
-          appendFileSync(pane.rollout!, ask("call_2"));
-          pane.screen = open(at);
-        }
-        if (sent === "enter") pane.screen = "› Ask Codex to do anything\n";
-      };
-      expect(await answer(queued.id, { option_index: 1 }, { codexHome: home })).toEqual({ status: 200, code: undefined });
-      expect(pane.sent).toEqual(["alt+up", "down", "enter"]);
+      // the same Codex stays in front throughout: the queue's lookup stands for the reads that follow it
+      const codex = Bun.spawn(["/bin/sleep", "600"], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+      pane.codexPid = codex.pid;
+      try {
+        const home = join(pane.root, "codex");
+        mkdirSync(join(home, "sessions"), { recursive: true });
+        pane.rollout = join(home, "sessions", "rollout.jsonl");
+        pane.cwd = pane.root;
+        writeFileSync(pane.rollout, `${JSON.stringify({ type: "session_meta", payload: { id: "t", source: "cli" } })}\n${item({ type: "message", role: "assistant", content: [{ type: "output_text", text: said }] })}${ask("call_1", 2)}`);
+        const queued = (await card(home))!;
+        expect(queued.queued).toBe("collapsed");
+        let reads = 0;
+        pane.onRead = () => { reads += 1; if (reads === 2) pane.screen = open(0); };
+        expect(await answer(queued.id, { option_index: 1 }, { codexHome: home })).toEqual({ status: 409, code: "prompt_changed" });
+        expect(pane.sent).toEqual([]);
+        pane.screen = collapsed;
+        pane.onRead = undefined;
+        expect((await card(home))!.id).toBe(queued.id);
+        const abort = new AbortController();
+        reads = 0;
+        pane.onRead = () => { reads += 1; if (reads === 2) abort.abort(); };
+        expect((await answer(queued.id, { option_index: 1 }, { signal: abort.signal, codexHome: home })).status).toBe(409);
+        expect(pane.sent).toEqual([]);
+        pane.onRead = undefined;
+        expect((await card(home))!.id).toBe(queued.id);
+        let at = 0;
+        pane.onSent = (sent) => {
+          if (sent === "alt+up") pane.screen = open(0);
+          if (sent === "down") {
+            at += 1;
+            appendFileSync(pane.rollout!, ask("call_2"));
+            pane.screen = open(at);
+          }
+          if (sent === "enter") pane.screen = "› Ask Codex to do anything\n";
+        };
+        expect(await answer(queued.id, { option_index: 1 }, { codexHome: home })).toEqual({ status: 200, code: undefined });
+        expect(pane.sent).toEqual(["alt+up", "down", "enter"]);
 
-      pane.sent.length = 0;
-      pane.screen = collapsed;
-      const later = (await card(home))!;
-      const other = open(0).replace("Which split?", "Which metric?");
-      pane.replyLostOn = "alt+down";
-      pane.onSent = (sent) => { pane.screen = sent === "alt+up" || sent === "alt+down" ? other : pane.screen; };
-      expect((await answer(later.id, { option_index: 0 }, { codexHome: home })).status).not.toBe(200);
-      expect(pane.sent).toEqual(["alt+up", "alt+down"]);
+        pane.sent.length = 0;
+        pane.screen = collapsed;
+        const later = (await card(home))!;
+        const other = open(0).replace("Which split?", "Which metric?");
+        pane.replyLostOn = "alt+down";
+        pane.onSent = (sent) => { pane.screen = sent === "alt+up" || sent === "alt+down" ? other : pane.screen; };
+        expect((await answer(later.id, { option_index: 0 }, { codexHome: home })).status).not.toBe(200);
+        expect(pane.sent).toEqual(["alt+up", "alt+down"]);
+      } finally { codex.kill("SIGKILL"); }
     });
   });
 

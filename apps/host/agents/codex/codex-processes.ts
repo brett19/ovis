@@ -100,10 +100,36 @@ export async function codexAgentInfo(paneId: string): Promise<Pick<AgentInfo, "t
   }
 }
 
-/** The pane's Codex processes, and the rollouts they hold open (lsof on macOS, /proc elsewhere): one alone is the pane's. */
+/**
+ * The Codex processes the runtime reports, each told by its pid and start (processStartIdentity), so a pid that comes
+ * back for another process is another Codex; null when that cannot be told: none, one only the kernel shows (#6551),
+ * or a start this platform gives no read of.
+ */
+export function reportedIdentity(list: readonly { pid: number; unreadable?: unknown }[]): string | null {
+  if (list.length === 0 || list.some((process) => process.unreadable !== undefined)) return null;
+  const told: string[] = [];
+  for (const { pid } of list) {
+    const birth = processStartIdentity(pid);
+    if (birth === null) return null;
+    told.push(`${pid}@${birth}`);
+  }
+  return told.sort().join(",");
+}
+
+/** reportedIdentity of the Codex in front of the pane now. */
+export async function paneReportedIdentity(paneId: string): Promise<string | null> {
+  const now = await codexProcessesOf(paneId).catch(() => null);
+  return now === null ? null : reportedIdentity(now.list);
+}
+
+/**
+ * The pane's Codex processes, and the rollouts they hold open (lsof on macOS, /proc elsewhere): one alone is the pane's.
+ * `identity` is their reportedIdentity, read with them, before the rollouts.
+ */
 export async function openRollouts(paneId: string, home: string, known?: ProcessInfo | null) {
   const { list: codexProcesses, key: processes } = await codexProcessesOf(paneId, known);
-  return { codexProcesses, processes, ...await readHeldRollouts(codexProcesses, home) };
+  const identity = reportedIdentity(codexProcesses);
+  return { codexProcesses, processes, identity, ...await readHeldRollouts(codexProcesses, home) };
 }
 
 async function readHeldRollouts(codexProcesses: readonly { readonly pid: number }[], home: string) {
