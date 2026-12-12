@@ -131,7 +131,9 @@ old delivery leases. It does not count a replacement as evidence that a turn fin
   then gone or uncertain, and no step sends that copy again), a row's fault and times. A new step
   that reads one of these must save it.
 - **After `committing`.** A send that fails after its paste is settled uncertain (`wrote` in
-  `dispatchPendingText`). A change that settles it any other way is a new step.
+  `dispatchPendingText`), except a Codex Send now whose written steer Codex refused in words that
+  prove it took nothing: held with the pane's other messages (its own step). A change that settles
+  it any other way is a new step.
 - **The agent and herdr, in the `turns-*` runs.** The agent is at rest or on a turn, and may stop
   to ask. An Enter that reaches it at rest starts a turn; one that reaches it at work joins that
   turn; Codex shows a Send now's Enter in its steering panel until it takes it into the turn or
@@ -144,8 +146,11 @@ old delivery leases. It does not count a replacement as evidence that a turn fin
   the agent is at rest, with no status event still on its way at that commit, and its answer comes
   in a later step, or never. On a turn it takes nothing and says so. It tells the end of the turn the
   queue waits behind only once the agent has ended that turn, and its connection can end at any
-  time before. Where it answers neither, the message is typed as in every other run, so these runs
-  ask the rules with both ways of sending. They ask with two messages and no stop to ask.
+  time before. It may no longer show the thread a message is for, before anything went: that message
+  is held (or a send typed at once refused), never typed. It may refuse a Send now's written steer in
+  words that prove it took nothing: the message is held with what waits behind it, not uncertain,
+  and never handed back to the terminal. Where it answers none of that, the message is typed as in
+  every other run, so these runs ask the rules with both ways of sending. They ask with two messages and no stop to ask.
 - **Left out of the main runs because a rule breaks with it.** What `finding-late-status-events`
   puts back: a status event still on its way at a read of the pane (the snapshot is then ahead of
   it), at a `committing`, at the user's next action or at the start timeout. With a snapshot ahead

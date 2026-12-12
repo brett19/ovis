@@ -217,6 +217,8 @@ export function createPendingTextDispatch({ options, lastTyped, queueHeld, cardW
             throw new HerdrError("submit_changed", "Immediate delivery was not confirmed. Check the terminal before sending again.");
           }
           if (reply === "changed") {
+            // a refusal of a written steer proves Codex took nothing (Connection.steer): held, not uncertain
+            wrote = false;
             pending.holdPane(paneId, TARGET_CHANGED);
             throw new HerdrError(TARGET_CHANGED.code, TARGET_CHANGED.message);
           }

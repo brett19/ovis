@@ -2,7 +2,8 @@
  * Commands sent through an agent's own API instead of typed into its terminal, where the agent has a route for that
  * command and the pane's own session can be reached (docs/agent-commands.md, "The three contracts"). Everything else
  * is typed as before. Once a request may have reached the agent, the command is never typed as well. A Codex on the
- * server Ovis started for it also takes a plain message at rest this way (sendCodexTextAsData).
+ * server Ovis started for it also takes a plain message at rest this way (sendCodexTextAsData); one whose thread that
+ * server stopped proving after it was found is held, never typed.
  */
 import type { HerdrPane, SlashCommand } from "../../../packages/protocol/protocol.ts";
 import { servedPlan, servedStatus, servedTurn, servesCommands } from "../approvals/codex.ts";
@@ -109,19 +110,24 @@ export type CodexTextSent = { readonly turn: "started"; readonly at: number; rea
 
 /**
  * A plain chat message for a Codex on the server Ovis started for it, as a new turn of the thread the pane shows
- * (Connection.startTurn) rather than typed. Null when nothing reached Codex and its server names no turn in the way
- * (no such thread, a question waiting, another thread loaded): the caller types it. Throws when it went without an
- * answer, so it is not typed again. `clientId` comes back on the thread's user message.
+ * (Connection.startTurn) rather than typed. Null when nothing reached Codex while its thread is still proven and its
+ * server names no turn in the way (a question waiting), or when no thread was ever found for the pane: the caller types
+ * it. Throws pending_target_changed, with nothing sent, once a thread was found and then is no longer proven (its
+ * server's connection ended, another thread loaded, or the pane read again shows no Codex of that thread): the message
+ * is held, never typed into what the pane shows now. Throws submit_changed when it went without an answer, so it is not
+ * typed again. `clientId` comes back on the thread's user message.
  */
 export async function sendCodexTextAsData(pane: HerdrPane, text: string, mayWrite: () => boolean, clientId: string = crypto.randomUUID()): Promise<CodexTextSent | null> {
   const threadId = servedStatus(pane.pane_id)?.threadId;
   if (threadId === undefined || codexDisagrees(pane, threadId)) return null;
+  const changed = (): HerdrError => new HerdrError("pending_target_changed", "Codex shows another conversation in this pane now; nothing was sent. Review the message before sending it again.");
   // read again right before the request: the pane may have left Codex (its server's connection outlives that)
   const now = await paneGet(pane.pane_id);
-  if (now.agent !== "codex" || codexDisagrees(now, threadId)) return null;
+  if (now.agent !== "codex" || codexDisagrees(now, threadId)) throw changed();
   const at = Date.now();
   const answer = await servedTurn(pane.pane_id, threadId, text, clientId, mayWrite);
   if (answer === "unsent") return null;
+  if (answer === "changed") throw changed();
   if (answer === "unknown") throw new HerdrError("submit_changed", "The message went to Codex's server, which did not confirm it. Check the terminal before sending again.");
   return answer.turn === "started" ? { turn: "started", at, over: answer.over } : { turn: "running", over: answer.over };
 }

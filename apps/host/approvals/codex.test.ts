@@ -820,6 +820,46 @@ describe("Ovis on the pane's Codex server", () => {
     expect(await result).toBe(reply === "matching reply" ? "accepted" : "unknown");
   });
 
+  /**
+   * Codex's own answers to a steer it took nothing of, as its app server words them (openai/codex
+   * codex-rs/app-server/src/request_processors/turn_processor.rs, turn_steer_inner, NotSubmitted): the turn ended, or
+   * another runs. Proven non-acceptance after the write: held, never typed, never uncertain. Any other error stays
+   * unknown: it does not say the input was not taken.
+   */
+  it.each([
+    ["another turn runs now", "expected active turn id `turn` but found `turn-b`", "changed"],
+    ["no turn runs now", "no active turn to steer", "changed"],
+    ["an error that proves nothing", "failed to steer turn: internal", "unknown"],
+  ])("takes Codex's refusal of a written steer as what it proves: %s", async (_case, message, outcome) => {
+    const { codex, servers, program } = launched("0.171.0", ["t1"]);
+    await running(codex);
+    codex.send({ method: "turn/started", params: { threadId: "t1", turn: { id: "turn" } } });
+    await read(codex);
+    const target = servers.steerTarget("w1:p1", ["codex", "--remote", `unix://${join(dirname(program), "codex.sock")}`])!;
+    let wrote = 0;
+    const result = target.send("late", crypto.randomUUID(), async () => {}, () => { wrote++; });
+    const steer = await request(codex, "turn/steer");
+    codex.send({ id: steer.id, error: { code: -32600, message } });
+    expect(await result).toBe(outcome);
+    expect(wrote).toBe(1);
+  });
+
+  it("holds a Send now whose server connection ended after its target was found: the bound thread is no longer proven", async () => {
+    const { codex, servers, program } = launched("0.171.0", ["t1"]);
+    await running(codex);
+    codex.send({ method: "turn/started", params: { threadId: "t1", turn: { id: "turn" } } });
+    await read(codex);
+    const target = servers.steerTarget("w1:p1", ["codex", "--remote", `unix://${join(dirname(program), "codex.sock")}`])!;
+    // the running thread's turn end, which the client tells false once it sees its connection end
+    const turn = await servedTurn("w1:p1", "t1", "x", crypto.randomUUID(), () => false);
+    if (typeof turn === "string") throw new Error(`no running turn: ${turn}`);
+    codex.drop();
+    expect(await turn.over).toBe(false);
+    let wrote = 0;
+    expect(await target.send("late", crypto.randomUUID(), async () => {}, () => { wrote++; })).toBe("changed");
+    expect(wrote).toBe(0);
+  });
+
   describe("a chat message as a new turn of the pane's own thread", () => {
     /**
      * Codex 0.171.0's turn/start as a second client sent it on the idle thread of a real TUI (codex --remote) whose
@@ -934,10 +974,12 @@ describe("Ovis on the pane's Codex server", () => {
       expect(servedWaitsOnNone("w1:p1")).toBe(false);
     });
 
-    it.each(["another thread is loaded", "the sender may no longer write"])("sends nothing when %s", async (scenario) => {
+    // another thread loaded: the TUI may show it, so the thread the message is for is no longer proven and it is held;
+    // a sender that may no longer write leaves that thread proven, and the message is typed as before
+    it.each([["another thread is loaded", "changed"], ["the sender may no longer write", "unsent"]])("sends nothing when %s", async (scenario, outcome) => {
       const codex = await atRest(scenario === "another thread is loaded" ? [THREAD, "other"] : [THREAD]);
       const sent = send(() => scenario !== "the sender may no longer write");
-      expect(await sent).toBe("unsent");
+      expect(await sent).toBe(outcome);
       expect(codex.received.some((message) => message["method"] === "turn/start")).toBe(false);
     });
 
@@ -1037,9 +1079,27 @@ describe("Ovis on the pane's Codex server", () => {
       expect(await turn.over).toBe(true);
     });
 
-    it("names no running turn of a thread the TUI may have left for another one it loaded", async () => {
+    it("names no running turn of a thread the TUI may have left for another one it loaded, and holds the message", async () => {
       const codex = await atRest([THREAD, "other"]);
       codex.send(begins("u1"));
+      await read(codex);
+      // the TUI may show the other one: the thread the message was bound to is no longer proven, so it is never typed
+      expect(await send()).toBe("changed");
+      expect(codex.received.filter((message) => message["method"] === "turn/start")).toHaveLength(0);
+    });
+
+    it("holds a message whose server connection ended after its thread was found, sending nothing", async () => {
+      const codex = await atRest();
+      codex.drop();
+      await codex.closed;
+      let asked = false;
+      expect(await send(() => { asked = true; return true; })).toBe("changed");
+      expect(asked).toBe(false);
+    });
+
+    it("types as before a message for its own thread that waits on a question: nothing went, and the thread is still proven", async () => {
+      const codex = await atRest();
+      codex.send({ id: 41, method: "item/tool/requestUserInput", params: { threadId: THREAD, turnId: "u1", itemId: "i", isBlocking: true, questions: [{ id: "q", header: "Q", question: "Which?", options: null }] } });
       await read(codex);
       expect(await send()).toBe("unsent");
     });

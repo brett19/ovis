@@ -221,22 +221,39 @@ export class Connection {
     }
   }
 
-  /** Steer only the pane's one loaded thread. The RPC id acknowledges this request, not a TUI echo. */
+  /**
+   * Steers the running turn of the pane's one loaded thread `threadId` (turn/steer). The RPC id acknowledges this
+   * request, not a TUI echo. `accepted` once Codex answered with that turn. `changed` where the thread is no longer
+   * proven the pane's (the connection ended, the thread was never sure or moved, another main thread is loaded, or the
+   * loaded list was not answered whole), or where Codex refused the written steer in words that prove it took nothing:
+   * its app server's NotSubmitted answers, "no active turn to steer" and "expected active turn id `A` but found `B`"
+   * (openai/codex codex-rs/app-server/src/request_processors/turn_processor.rs, turn_steer_inner). `unsent` when the
+   * thread is still proven but has no turn to steer (it ended or moved on, the thread is idle, a question waits): the
+   * caller types it. `unknown` for any other error, a lost reply, or a result naming another turn.
+   */
   async steer(threadId: string, input: string, clientId: string, checkPane: () => Promise<void>, writing: () => void): Promise<"accepted" | "unsent" | "changed" | "unknown"> {
     const turn = this.turnId;
-    const ready = () => !this.closed && this.sure && this.thread === threadId && turn !== null && turn === this.turnId
+    const proven = () => !this.closed && this.sure && this.thread === threadId;
+    const ready = () => proven() && turn !== null && turn === this.turnId
       && this.turn === "running" && this.runs !== false && this.waitsOnNone() && this.held.size === 0;
+    if (!proven()) return "changed";
     if (!ready()) return "unsent";
     await checkPane();
     const loaded = await this.within("thread/loaded/list", {});
     const result = loaded !== "unknown" && isObject(loaded["result"]) ? loaded["result"] : null;
     if (result?.["nextCursor"] !== null || !Array.isArray(result["data"]) || !result["data"].includes(threadId)
       || !result["data"].every((id) => id === threadId || (typeof id === "string" && this.subagents.has(id)))
-      || this.thread !== threadId || this.closed) return "changed";
+      || !proven()) return "changed";
     if (!ready()) return "unsent";
     writing();
     const reply = await this.within("turn/steer", { threadId, expectedTurnId: turn, clientUserMessageId: clientId, input: [{ type: "text", text: input, text_elements: [] }] });
-    return reply !== "unknown" && reply["error"] === undefined && isObject(reply["result"]) && reply["result"]["turnId"] === turn ? "accepted" : "unknown";
+    if (reply === "unknown") return "unknown";
+    const error = reply["error"];
+    if (error !== undefined) {
+      const message = isObject(error) && typeof error["message"] === "string" ? error["message"] : "";
+      return message.startsWith("no active turn to steer") || message.startsWith("expected active turn id") ? "changed" : "unknown";
+    }
+    return isObject(reply["result"]) && reply["result"]["turnId"] === turn ? "accepted" : "unknown";
   }
 
   /**
@@ -245,23 +262,28 @@ export class Connection {
    * pane's, idle, waits on no question or approval, and is the only one loaded besides subagents (a /resume or /new in
    * the TUI loads another without telling Ovis which one it shows). `clientId` comes back on the thread's user message.
    * The turn it became (ServedTurn `started`), or with nothing sent: the turn that thread runs instead (`running`), which
-   * turn/start would steer, answering with that turn (0.171.0); `unsent` where the server names none (any of the above
-   * not known, or `mayWrite` saying no right before the request). `unknown` when it went and no turn came back: no
-   * answer in time, or an error, which does not say the input was not taken.
+   * turn/start would steer, answering with that turn (0.171.0). `changed` with nothing sent where the server no longer
+   * proves `threadId` the pane's: the connection ended, it names another thread, or the loaded list does not show that
+   * thread alone (another main thread loaded, no answer, or more pages); the message is held, never typed. `unsent` where
+   * the thread is still proven but takes nothing now (a question or approval waits, `mayWrite` says no right before the
+   * request), or was never sure: the caller types it. `unknown` when it went and no turn came back: no answer in time, or
+   * an error, which does not say the input was not taken.
    */
-  async startTurn(threadId: string, input: string, clientId: string, mayWrite: () => boolean): Promise<"unsent" | "unknown" | ServedTurn> {
-    const own = (): boolean => !this.closed && this.sure && this.thread === threadId;
+  async startTurn(threadId: string, input: string, clientId: string, mayWrite: () => boolean): Promise<"unsent" | "changed" | "unknown" | ServedTurn> {
+    const proven = (): boolean => !this.closed && this.thread === threadId;
+    const own = (): boolean => proven() && this.sure;
     const quiet = (): boolean => this.waitsOnNone() || (this.fresh === threadId && this.questions().length === 0);
     const ready = (): boolean => own() && this.runs === false && quiet() && this.held.size === 0;
     const taken = (): ServedTurn | "unsent" => (own() ? this.running() : null) ?? "unsent";
     // which threads are loaded comes first: after a /resume or /new the TUI may show another, and a turn this one
     // runs is then no turn of the pane's to wait behind
-    if (!own()) return "unsent";
+    if (!proven()) return "changed";
+    if (!this.sure) return "unsent";
     const loaded = await this.within("thread/loaded/list", {});
     const result = loaded !== "unknown" && isObject(loaded["result"]) ? loaded["result"] : null;
     const alone = result?.["nextCursor"] === null && Array.isArray(result["data"]) && result["data"].includes(threadId)
       && result["data"].every((id) => id === threadId || (typeof id === "string" && this.subagents.has(id)));
-    if (!alone) return "unsent";
+    if (!alone || !proven()) return "changed";
     // read again after the lookup: a turn may have started meanwhile
     if (!ready()) return taken();
     if (!mayWrite()) return "unsent";
@@ -852,14 +874,15 @@ export async function servedPlan(paneId: string, threadId: string, mayWrite: () 
 
 /**
  * Sends `input` as a new turn of thread `threadId` through the Codex server Ovis started in `paneId`
- * (Connection.startTurn): `unsent` where Ovis has no connection there.
+ * (Connection.startTurn): `changed` where Ovis has no connection there any more, as its caller found that thread on
+ * one just before.
  */
-export async function servedTurn(paneId: string, threadId: string, input: string, clientId: string, mayWrite: () => boolean): Promise<"unsent" | "unknown" | ServedTurn> {
+export async function servedTurn(paneId: string, threadId: string, input: string, clientId: string, mayWrite: () => boolean): Promise<"unsent" | "changed" | "unknown" | ServedTurn> {
   for (const servers of instances) {
     const connection = servers.connection(paneId);
     if (connection) return await connection.startTurn(threadId, input, clientId, mayWrite);
   }
-  return "unsent";
+  return "changed";
 }
 
 /** The models of the Codex server Ovis started in `paneId` and the ones its thread runs (Connection.modelState); null where there is none. */

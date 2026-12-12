@@ -671,6 +671,8 @@ export async function explore(config: Config, limit = 60_000_000): Promise<Resul
             try { inst.enqueue(task.owner, task.lane, NAMES.indexOf(task.id) + 1, task.id, null, IDENTITY, false); } catch { /* refused: pending_uncertain */ }
             end(w, task);
           });
+          // sendCodexTextAsData's pending_target_changed: the server no longer proves the thread, nothing went or is typed
+          add("Codex's server no longer shows the message's thread: refused, nothing typed", (w, _inst, task) => end(w, task));
         }
         return;
       }
@@ -712,6 +714,11 @@ export async function explore(config: Config, limit = 60_000_000): Promise<Resul
           // dispatchPendingText: Codex's own server is asked before anything is typed (sendCodexTextAsData)
           if (config.served) {
             if (told && serverAtRest(w0)) add(SENT_AS_TURN, sendAsTurn);
+            // sendCodexTextAsData's pending_target_changed, before anything went: held, never typed
+            add("Codex's server no longer shows the message's thread: held, nothing typed", (w, inst, task) => {
+              inst.settle(item(inst, task.id), F("pending_target_changed"), false, false);
+              end(w, task);
+            });
             // pending_wait with no status told: the wait is the turn's own end
             if (config.free || w0.turn !== null) add("Codex's server says its thread runs a turn: put off behind that turn's end", (w, inst, task) => {
               awaits(w, inst, task.lane, null);
@@ -758,6 +765,11 @@ export async function explore(config: Config, limit = 60_000_000): Promise<Resul
         // read at rest, a Send now asks Codex's own server for a turn of its own (sendCodexTextAsData); on a turn the
         // server says runs, it is typed as before
         if (config.served && !t0.lost && resting(t0.ctx) && told && serverAtRest(w0)) add(SENT_AS_TURN, sendAsTurn);
+        // there, sendCodexTextAsData's pending_target_changed: the server no longer proves the thread, held, never typed
+        if (config.served && !t0.lost && resting(t0.ctx)) add("Codex's server no longer shows the message's thread: held, nothing typed", (w, inst, task) => {
+          inst.settle(item(inst, task.id), F("pending_target_changed"), false, false);
+          end(w, task);
+        });
         return;
       }
       if (t0.pc === "turn sent") {
@@ -796,6 +808,16 @@ export async function explore(config: Config, limit = 60_000_000): Promise<Resul
             add("committing (steering via Codex's app server); steer fails: uncertain", (w, inst, task) => {
               commitRpc(w, inst, task);
               uncertain(w, inst, task);
+            });
+            // Connection.steer "changed" after the write: Codex's refusal proves it took nothing. pending-dispatch.ts clears
+            // `wrote`, holds the pane's messages and settles it held (pending_target_changed), not uncertain; nothing is typed
+            add("committing (steering via Codex's app server); Codex refuses the steer, taking nothing: held, with what waits behind it", (w, inst, task) => {
+              commitRpc(w, inst, task);
+              const it = item(inst, task.id);
+              inst.holdPane(it.paneId, F("pending_target_changed"));
+              inst.settle(it, F("pending_target_changed"), false, false);
+              handOver(w, inst);
+              end(w, task);
             });
           }
         }
