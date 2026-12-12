@@ -47,6 +47,15 @@ export async function paneCodexHomePlaced(paneId: string, configured?: string, k
   return { home: defaultCodexHome(), placed: false };
 }
 
+/**
+ * Whether the pane's Codex now is one only the kernel shows (#6551), or cannot be read at all: nothing an earlier read
+ * of the pane resolved stands for it, as its store and conversation are proven on each read (codexTranscriptPath).
+ */
+export async function paneCodexRecovered(paneId: string): Promise<boolean> {
+  const now = await codexProcessesOf(paneId).catch(() => null);
+  return now === null || now.list[0]?.unreadable !== undefined;
+}
+
 /** The thread a rollout file's name carries (ROLLOUT_NAME), in lower case, or null for another name. */
 export function rolloutThread(path: string): string | null {
   return ROLLOUT_NAME.exec(nodePath.basename(path))?.[1]?.toLowerCase() ?? null;
@@ -1322,6 +1331,8 @@ async function weighedTranscriptPath(paneId: string, cwd: string, home: string, 
   const candidates = paths.flatMap((path) => {
     try { return [{ path, text: codexHistoryTail(path, 1024 * 1024, home) }]; } catch { return []; }
   });
+  // a path whose read failed was never weighed: a loaded thread it names is one no match was chosen against
+  const weighed = candidates.map(({ path }) => path);
   const scrutinized = new Set(titledElsewhere === null ? [] : [titledElsewhere]);
   let matched = screen ? matchCodexTranscript(screen.text, candidates, scrutinized, new Map(), false, folderRollouts) : null;
   if (matched === null && screen !== null) {
@@ -1352,7 +1363,7 @@ async function weighedTranscriptPath(paneId: string, cwd: string, home: string, 
         return null;
       }
     }
-    if (recovered && screen !== null && !await onlyLoadedMatch({ paneId, processes, screen: screen.text, home }, matched, paths)) {
+    if (recovered && screen !== null && !await onlyLoadedMatch({ paneId, processes, screen: screen.text, home }, matched, weighed)) {
       boundRollouts.delete(paneId);
       return null;
     }
@@ -1366,7 +1377,7 @@ async function weighedTranscriptPath(paneId: string, cwd: string, home: string, 
     const tied = await lastTurnConversation(paneId, processes, screen.text, candidates, resumedPath, folderRollouts, home, crowded);
     if (tied !== null) {
       if (!await stillAsWeighed(paneId, processes, screen.text, home, tied.known)) return null;
-      if (recovered && !await onlyLoadedMatch({ paneId, processes, screen: screen.text, home }, tied.found, paths)) return null;
+      if (recovered && !await onlyLoadedMatch({ paneId, processes, screen: screen.text, home }, tied.found, weighed)) return null;
       if (boundHere !== undefined && boundHere.path !== tied.found) boundRollouts.delete(paneId);
       return { path: tied.found, how: "inferred" };
     }
@@ -1434,7 +1445,10 @@ async function weighedTranscriptPath(paneId: string, cwd: string, home: string, 
     if (boundHere !== undefined || resumed !== null || titledElsewhere !== null) return null;
     return shortThreadFromProcess(paneId, cwd, home, screen.text, codexProcesses, panes);
   })();
-  if (short !== null) return { path: short, how: "inferred" };
+  // (a short match is read off a screen: there is one whenever there is a match)
+  if (short !== null && screen !== null) {
+    return !recovered || await onlyLoadedMatch({ paneId, processes, screen: screen.text, home }, short, weighed) ? { path: short, how: "inferred" } : null;
+  }
   // Not for a TUI of an app server elsewhere (--remote), which has
   // its conversation loaded there, nor for one holding rollouts open itself.
   if (!local) return null;

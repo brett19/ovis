@@ -11,6 +11,7 @@ import { basename, dirname, join } from "node:path";
 import { processEnviron } from "../../platform/process-env.ts";
 import { processStartIdentity } from "../../platform/process-start.ts";
 import { paneTranscript } from "../../panes/transcript-paths.ts";
+import { readKnownPrompt } from "../../panes/prompt-read.ts";
 import { codexTranscriptPath, paneCodexHomePlaced } from "./codex.ts";
 import { processCodexHome } from "./codex-home.ts";
 import { lockedCodexHome, processCodexStore, ttyForegroundCodex } from "./codex-unreadable.ts";
@@ -370,6 +371,47 @@ describe.skipIf(process.platform !== "linux" || process.getuid?.() === 0)("a pan
     await paneRunning("codex");
     await expect(paneTranscript(root, undefined, snapshot())).rejects.toMatchObject({ message: "no_session_path" });
   }, 20_000);
+
+  describe("with answers too short for the long match", () => {
+    // as in codex-processes.test.ts: two replies under the prompts they answered, neither long enough alone
+    const shown: [prompt: string, reply: string][] = [["Build the release for the first fixture", "The build finished without errors this time."],
+      ["Now check the first fixture's branch", "All checks on the feature branch pass again."]];
+    /** A conversation of `cwd` in the default store that ends with the two exchanges the screen shows, after `earlier` ones. */
+    function shortRollout(id: string, cwd: string, earlier: [prompt: string, reply: string][] = []): string {
+      const events = [...earlier, ...shown].flatMap(([prompt, reply]) => [{ type: "user_message", message: prompt }, { type: "agent_message", message: reply }]);
+      return storeRollout(home, [{ type: "session_meta", payload: { id, cwd } }, ...events.map((payload) => ({ type: "event_msg", payload }))]
+        .map((entry) => JSON.stringify(entry)).join("\n") + "\n", undefined, cwd);
+    }
+
+    it.each([
+      ["reads the folder's conversation while only it is loaded", false],
+      ["shows the terminal while only another folder's conversation that shows the same is loaded", true],
+    ] as const)("%s", async (_, otherLoaded) => {
+      const own = shortRollout("01a26ada-b577-73d2-a920-1547970b85e1", root);
+      const other = shortRollout("01a26ada-b577-73d2-a920-1547970b85e2", join(dirname(root), "another-folder"),
+        [["Set up the second fixture", "The second fixture is ready for a build."]]);
+      await loaded(home, [otherLoaded ? other : own]);
+      screen = `OpenAI Codex (v0.177.3)\n\n${shown.map(([prompt, reply]) => `› ${prompt}\n\n• ${reply}\n\n`).join("")}› `;
+      await paneRunning("codex");
+      const read = paneTranscript(root, undefined, snapshot());
+      if (otherLoaded) await expect(read).rejects.toMatchObject({ message: "no_session_path" });
+      else expect(await read).toMatchObject({ source: "codex-transcript", path: own, codexHome: home });
+    }, 20_000);
+  });
+
+  it("gives a collapsed queue no question of an earlier Codex of the pane once one on another store is in front", async () => {
+    const ask = (call: string, title: string) => JSON.stringify({ type: "response_item", payload: { type: "function_call", name: "request_user_input_async",
+      call_id: call, arguments: JSON.stringify({ questions: [{ title, options: ["train", "test"] }] }) } });
+    await loaded(home, [storeRollout(home, `${recorded.rollouts.w80.trimEnd()}\n${ask("call_1", "Which split?")}\n`)]);
+    const elsewhere = join(root, "elsewhere");
+    storeRollout(elsewhere, `${recorded.rollouts.wpane.trimEnd()}\n${ask("call_2", "Which seed?")}\n`);
+    // the collapsed queue shows only a count, the same for both
+    screen = recorded.screen.text.replace("› Ask Codex to do anything", "• Queued follow-up inputs\n  ? 1 question · 8s\n    alt+↑ to answer\n› Ask Codex to do anything");
+    await paneRunning("codex");
+    expect((await readKnownPrompt(root, { cwd: root }, "codex")).prompt).toMatchObject({ queued: "collapsed", question: "Which split?" });
+    await paneRunning("codex", elsewhere);
+    expect((await readKnownPrompt(root, { cwd: root }, "codex")).prompt).toBeNull();
+  }, 30_000);
 
   it("takes no store an earlier read of the same pid and arguments named, only the one it holds", async () => {
     const alt = join(root, "alt");
