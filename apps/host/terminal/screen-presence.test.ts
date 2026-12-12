@@ -37,7 +37,7 @@ function scene() {
   return { clock, leases, presence, told: (connection: string) => told.get(connection) ?? [], ask };
 }
 
-const REFUSED = { type: "lease-end", pane_id: "p", reason: "refused" };
+const REFUSED: LeaseServerFrame = { type: "lease-end", pane_id: "p", reason: "refused" };
 
 describe("an Ovis TUI's presence keeps the typing lease shut where it shows a pane", () => {
   test("a TUI attach ends a live lease at once: the holder is told, so the browser erases its guesses", () => {
