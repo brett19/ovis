@@ -9,6 +9,7 @@ import { servedConversations } from "../../approvals/codex.ts";
 import { launchFolder } from "../../approvals/codex-server-wire.ts";
 import { codexAppServerSocket, type CodexConversationMode, isCodexExecutable, optionValue } from "./codex-executable.ts";
 import { tmuxCodexProcess, tmuxWrapper } from "./tmux-terminal.ts";
+import { ttyForegroundCodex } from "./codex-unreadable.ts";
 import { codexUnixPeer } from "./codex-unix-peer.ts";
 import { descriptorTargets, sameDescriptors, socketInodes } from "../../platform/unix-peer.ts";
 import { recentProcessTable } from "../common/agent-processes.ts";
@@ -62,6 +63,12 @@ export async function codexProcessesOf(
         return { list: descendants, key: descendants.map((process) => process.pid).sort((left, right) => left - right).join(",") };
       }
     }
+  }
+  // the runtime names nothing in front of a shell it reports: a Codex there may be one it cannot read (#6551)
+  if (list.length === 0 && platform === "linux" && (processInfo?.foreground_processes ?? []).length === 0) {
+    const shell = processInfo?.shell_pid;
+    const front = typeof shell === "number" && Number.isSafeInteger(shell) && shell > 1 ? ttyForegroundCodex(shell) : [];
+    if (front.length > 0) return { list: front, key: front.map((process) => process.pid).sort((left, right) => left - right).join(",") };
   }
   if (list.length === 0) {
     const nested = await kiroCodexProcess(processInfo);

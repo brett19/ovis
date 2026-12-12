@@ -15,7 +15,8 @@ import { normalizeDisplay, promptKey, markedDisplay, codexScreenParts, answerAnc
 import { type CodexFirstExchangeCandidate, normalizePrompt, codexExchanges, displayedFirstExchange, matchingCodexExchanges } from "./codex-first-exchange.ts";
 import { HELD_THREAD_LIMIT, heldThreadIds, tailSaid, scanSaid, HISTORY_BYTES, shownAnswers } from "./codex-held-threads.ts";
 import { rolloutHeader, ROLLOUT_NAME, codexPeersIn, storedCwdCondition, storeRolloutPath, compressedRollout, codexRolloutPath } from "./codex-rollout-paths.ts";
-import { CodexStoreChanged, openCodexStore, storeUnchanged, processCodexHome, certainProcessCodexHome, interactive } from "./codex-home.ts";
+import { CodexStoreChanged, openCodexStore, storeUnchanged, certainProcessCodexHome, interactive } from "./codex-home.ts";
+import { processCodexStore } from "./codex-unreadable.ts";
 import { codexProcessesOf, codexAgentInfo, openRollouts, ownServerRollout, servedRollouts, tmuxRollout } from "./codex-processes.ts";
 import { type CodexThreadRow, SHORT_THREAD_LIMIT, safeShortThreads, withoutOtherCodexStores, reportedRollout } from "./codex-thread-owners.ts";
 import { footedAnswerMatches, footedTailTranscript, footedShortTranscript, footedTurnOwner } from "./codex-footed.ts";
@@ -38,7 +39,10 @@ export async function paneCodexHomePlaced(paneId: string, configured?: string, k
     // the first Codex listed decides, with or without a home of its own: a child or wrapper it
     // started with another CODEX_HOME writes to a store that is not this pane's conversation
     const [first] = (await codexProcessesOf(paneId, known)).list;
-    if (first !== undefined) return { home: (await processCodexHome(first.pid, first.argv)) ?? defaultCodexHome(), placed: true };
+    if (first !== undefined) {
+      const store = await processCodexStore(first.pid, first.argv, defaultCodexHome());
+      return store === "unplaced" ? { home: defaultCodexHome(), placed: false } : { home: store ?? defaultCodexHome(), placed: true };
+    }
   } catch {}
   return { home: defaultCodexHome(), placed: false };
 }
@@ -1192,11 +1196,12 @@ export async function codexTranscriptPath(paneId: string, cwd: string, home = de
   // holds is proof of it, by the id its command line resumed or by an answer both happen to hold
   if (!attached && agent.unlabelled && codexProcesses.some(({ argv = [] }) => argv.some((arg) => arg === "--remote" || arg.startsWith("--remote=")))) return null;
   const first = codexProcesses[0];
-  if (homeUnplaced && first !== undefined && await processCodexHome(first.pid, first.argv) !== home) return null;
+  const store = first === undefined || !(homeUnplaced || homeFromEarlierRead) ? undefined : await processCodexStore(first.pid, first.argv, defaultCodexHome());
+  if (homeUnplaced && store !== undefined && store !== home) return null;
   // `home` was placed by the Codex an earlier read named (the caller's, or paneCodexHomePlaced's own): the one seen
   // now must write there too, or another Codex started since with a store of its own would be shown this store's
   // conversation (#2774)
-  if (homeFromEarlierRead && first !== undefined && ((await processCodexHome(first.pid, first.argv)) ?? defaultCodexHome()) !== home) return null;
+  if (homeFromEarlierRead && store !== undefined && (store === "unplaced" || (store ?? defaultCodexHome()) !== home)) return null;
   if (attached) {
     const proof = await tmuxRollout(paneId, home, found);
     if (proof === null) return null;
