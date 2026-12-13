@@ -5,6 +5,7 @@ import { createPendingDelivery } from "../core/pending.ts";
 import { useStatusFixtures } from "../core/status.fake.ts";
 import * as herdr from "../herdr/client.ts";
 import * as runtimeCapabilities from "../runtime/capabilities.ts";
+import { PermissionManager } from "../services/access/permission-manager.ts";
 import type { Access } from "../services/access/access.ts";
 import { localRoutes } from "./local-routes.ts";
 import type { RouteRequest } from "./route-request.ts";
@@ -36,7 +37,8 @@ function makeSessionRoute(
       },
     } as never,
     relayPeer: undefined,
-    windowPcAction: undefined,
+    target: { kind: "host" },
+    permissions: new PermissionManager(access, { loopback: true, forwarded: false, untilRefused: undefined, portalRecheckMs: undefined }),
     access,
     bridgeAuthorized: false,
     bridgeUpdatePath: false,
@@ -52,13 +54,11 @@ function makeSessionRoute(
     joinViewer: { ownWindow: false, since: undefined },
     tailscaleControl: false,
     authenticated: true,
-    untilRefused: undefined,
     profileRoster: false,
     engineRefusal: undefined,
     readOnly: access.level === "full" && access.role === "watch",
     loginOwner: null,
     vouchedPeerDevice: null,
-    portalRecheckMs: undefined,
   };
 }
 

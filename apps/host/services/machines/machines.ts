@@ -1,3 +1,4 @@
+import { MachineOffline, MachineRelay, type RelayReceiptIds } from "./machine-relay.ts";
 import { AgentNews } from "./agent-news.ts";
 import { authenticatedWebSocket } from "../../platform/remote-websocket.ts";
 import { socketHandler } from "../../platform/socket-handler.ts";
@@ -710,6 +711,26 @@ export class MachineManager {
   endpoint(id: string): { url: string; token: string } | undefined {
     const runtime = this.machines.get(id);
     return runtime?.machine.enabled && runtime.machine.state === "connected" ? runtime.endpoint : undefined;
+  }
+  /** Wait for the upstream before handing a socket to the browser. A failed open releases its registration. */
+  async openTerminal(id: string, options: {
+    readonly readOnly: boolean;
+    readonly browserSnapshot: (snapshot: SessionSnapshot) => SessionSnapshot;
+    readonly receiptIds: RelayReceiptIds;
+    readonly principal: string | undefined;
+    readonly browser: string | undefined;
+  }): Promise<MachineRelay | undefined> {
+    let relay: MachineRelay | undefined;
+    try {
+      relay = new MachineRelay(this, id, options.readOnly, options.browserSnapshot,
+        (browser) => options.receiptIds.scope(id, options.principal, browser), options.browser);
+      await relay.ready;
+      return relay;
+    } catch (error) {
+      relay?.close();
+      if (error instanceof MachineOffline) return undefined;
+      throw error;
+    }
   }
   /** a PC the own window opened (openAccountPc): only that window drives it, and only that window is shown it */
   ownWindowDrives(id: string): boolean { return this.machines.get(id)?.windowKey !== undefined; }

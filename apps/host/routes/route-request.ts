@@ -1,3 +1,5 @@
+import type { PermissionManager } from "../services/access/permission-manager.ts";
+import type { HostTarget } from "../services/machines/machine-routing.ts";
 import type { ObservedIngress } from "../../../packages/protocol/protocol.ts";
 import type { Access } from "../services/access/access.ts";
 import type { DeviceMatch } from "../services/access/devices.ts";
@@ -22,7 +24,8 @@ export interface RouteRequest {
   readonly headers: Headers;
   readonly ctx: ServerContext;
   readonly relayPeer: DeviceMatch | undefined;
-  readonly windowPcAction: string | undefined;
+  readonly target: HostTarget;
+  readonly permissions: PermissionManager;
   readonly access: Access;
   readonly bridgeAuthorized: boolean;
   readonly bridgeUpdatePath: boolean;
@@ -38,13 +41,11 @@ export interface RouteRequest {
   readonly joinViewer: JoinViewer;
   readonly tailscaleControl: boolean;
   readonly authenticated: boolean;
-  readonly untilRefused: ((close: () => void) => () => void) | undefined;
   readonly profileRoster: boolean;
   readonly engineRefusal: string | null | undefined;
   readonly readOnly: boolean;
   readonly loginOwner: string | null;
   readonly vouchedPeerDevice: DeviceMatch | null;
-  readonly portalRecheckMs: number | undefined;
 }
 
 /** the tailscale CLI this server reads and, for its own window, runs: the one it was handed (tests), else this PC's */

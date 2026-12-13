@@ -20,7 +20,7 @@ it("T60: the machine router forwards only the records POST with the target PC cr
     handleMachineRequest(new Request(`https://app.example/api/machines/desk/${suffix}`, {
       method, headers: { origin, "x-herdr-machine": "1", "content-type": "application/json", authorization: "Bearer caller" },
       body: method === "GET" ? null : JSON.stringify(records),
-    }), manager, undefined, undefined, readOnly, undefined, undefined, undefined, undefined, owner, true);
+    }), manager, { readOnly, owner, accountOpensAll: true });
 
   expect((await send("POST", "account/records", "https://other.example")).status).toBe(403);
   expect((await send("POST", "account/records", "https://app.example", true)).status).toBe(403);
@@ -43,7 +43,7 @@ it("G5: with the account release off, an owner's roster records POST is refused 
   const response = await handleMachineRequest(new Request("https://app.example/api/machines/desk/account/records", {
     method: "POST", headers: { origin: "https://app.example", "x-herdr-machine": "1", "content-type": "application/json" },
     body: JSON.stringify({ records: [] }),
-  }), manager, undefined, undefined, false, undefined, undefined, undefined, undefined, true, false);
+  }), manager, { readOnly: false, owner: true, accountOpensAll: false });
   expect(response.status).toBe(403);
   expect(((await response.json()) as { error: { code: string } }).error.code).toBe("forbidden");
   expect(forwarded).toBe(0);
@@ -80,7 +80,7 @@ const frameBytes = (event: MachineEvent): number => `data: ${JSON.stringify(even
 
 async function open(manager: MachineManager, onRevoke?: (end: () => void) => () => void) {
   const abort = new AbortController();
-  const response = await handleMachineRequest(new Request("http://127.0.0.1:7317/api/machines/events", { signal: abort.signal }), manager, onRevoke);
+  const response = await handleMachineRequest(new Request("http://127.0.0.1:7317/api/machines/events", { signal: abort.signal }), manager, { onRevoke });
   const reader = response.body!.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
@@ -407,7 +407,7 @@ it("answers every roster read, the verified one too, without a PC's own agent_re
   const rows = { rows: [{ name: "quota", rules: [{ equals: "SECRET", hide: true }] }], by_agent: {} };
   const herdrSidebar = { get: () => rows, subscribe: () => () => {} };
   for (const query of ["", "?compact_agents=1", "?verify_source_boot=remote"]) {
-    const response = await handleMachineRequest(new Request(`http://127.0.0.1/api/machines${query}`), manager, undefined, undefined, false, herdrSidebar);
+    const response = await handleMachineRequest(new Request(`http://127.0.0.1/api/machines${query}`), manager, { readOnly: false, herdrSidebar });
     expect(response.status).toBe(200);
     const text = await response.text();
     expect({ query, marker: text.includes("agent_refs"), hidden: text.includes("SECRET") }).toEqual({ query, marker: false, hidden: false });

@@ -149,7 +149,7 @@ describe("machine boundaries", () => {
     const bridge = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: async request => { received.push(await request.json()); return Response.json({ ok: true }); } });
     const endpoint = spyOn(manager, "endpoint").mockReturnValue({ url: `http://127.0.0.1:${bridge.port}`, token: "fixture" });
     const answer = (body: object, owner: boolean) => handleMachineRequest(new Request("http://localhost/api/machines/fixture/pane/prompt/answer", { method: "POST", headers: { "x-herdr-machine": "1", "content-type": "application/json" }, body: JSON.stringify(body) }),
-      manager, undefined, undefined, false, undefined, undefined, undefined, undefined, owner);
+      manager, { readOnly: false, owner });
     try {
       const card = { pane_id: "t1", prompt_id: "fap-on.0123", option_index: 1 }, other = { pane_id: "t1", prompt_id: "cmd.1", option_index: 0 };
       expect((await answer(card, false)).status).toBe(403);
@@ -170,7 +170,7 @@ describe("machine boundaries", () => {
     const endpoint = spyOn(manager, "endpoint").mockReturnValue({ url: `http://127.0.0.1:${bridge.port}`, token: "fixture" });
     try {
       const request = new Request("http://localhost/api/machines/fixture/pane/prompt?pane_id=pane-1");
-      const watched = await (await handleMachineRequest(request, manager, undefined, undefined, true)).json() as PanePromptResponse;
+      const watched = await (await handleMachineRequest(request, manager, { readOnly: true })).json() as PanePromptResponse;
       expect(watched.prompt).toBeNull();
       if (older) expect(watched.outcomes).toBeUndefined();
       else {
@@ -198,7 +198,7 @@ describe("machine boundaries", () => {
     const track = spyOn(manager, "trackTerminal").mockImplementation(() => { tracked++; return () => { tracked--; }; });
     const logged: string[] = [];
     const error = spyOn(console, "error").mockImplementation((...args: unknown[]) => { logged.push(args.join(" ")); });
-    const watch = () => handleMachineRequest(new Request("http://localhost/api/machines/fixture/pane/prompt?pane_id=pane-1"), manager, undefined, undefined, true);
+    const watch = () => handleMachineRequest(new Request("http://localhost/api/machines/fixture/pane/prompt?pane_id=pane-1"), manager, { readOnly: true });
     try {
       // exactly at its 1 MiB the answer is still parsed, and loses the plan file and the previews
       serve = () => new Response(padded(answer, MiB).stream);
@@ -329,7 +329,7 @@ describe("machine boundaries", () => {
     const endpoint = spyOn(manager, "endpoint").mockReturnValue({ url: `http://127.0.0.1:${bridge.port}`, token: "fixture" });
     const ask = (method: string, path: string, readOnly: boolean) => handleMachineRequest(new Request(`http://localhost/api/machines/fixture/${path}`, {
       method, headers: { origin: "http://localhost", "x-herdr-machine": "1", "content-type": "application/json" }, ...(method === "GET" ? {} : { body: "{}" }),
-    }), manager, undefined, undefined, readOnly);
+    }), manager, { readOnly });
     try {
       for (const [method, path] of [["POST", "pane/input"], ["POST", "tab/create"]] as const) {
         const refused = await ask(method, path, true);
@@ -353,7 +353,7 @@ describe("machine boundaries", () => {
     const endpoint = spyOn(manager, "endpoint").mockReturnValue({ url: `http://127.0.0.1:${bridge.port}`, token: "fixture" });
     const ask = (method: string, path: string, readOnly: boolean) => handleMachineRequest(new Request(`http://localhost/api/machines/fixture/${path}`, {
       method, headers: { origin: "http://localhost", "x-herdr-machine": "1", "content-type": "application/json" }, ...(method === "GET" ? {} : { body: "{}" }),
-    }), manager, undefined, undefined, readOnly);
+    }), manager, { readOnly });
     try {
       for (const [method, path] of [["GET", "agent/commands?agent=claude"]] as const) {
         const refused = await ask(method, path, true);

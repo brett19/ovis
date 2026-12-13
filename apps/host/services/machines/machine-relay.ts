@@ -71,6 +71,8 @@ export function upstreamCloseCode(code: number): number {
   return code === OUTPUT_STALLED_CLOSE_CODE ? code : SERVICE_RESTART_CLOSE_CODE;
 }
 
+export class MachineOffline extends Error {}
+
 export class MachineRelay {
   private upstream: WebSocket;
   private client?: RelayClient;
@@ -100,7 +102,7 @@ export class MachineRelay {
   constructor(manager: MachineManager, id: string, private readonly readOnly: boolean, private readonly browserSnapshot: (snapshot: SessionSnapshot) => SessionSnapshot,
     private readonly receiptId?: (browser: string) => string | undefined, browser?: string) {
     const endpoint = manager.endpoint(id);
-    if (!endpoint) throw new Error("This PC is disconnected");
+    if (!endpoint) throw new MachineOffline("This PC is disconnected");
     const target = new URL(endpoint.url.replace("http:", "ws:") + "/ws");
     const scoped = !readOnly && browser ? receiptId?.(browser) : undefined;
     if (scoped) target.searchParams.set("receipt_resume_id", scoped);
