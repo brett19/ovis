@@ -99,7 +99,7 @@ export const METRICS: readonly MetricDefinition[] = [
   },
   {
     id: "speed.flood_host_cpu.{renderer}", dimension: "speed", unit: "ms/MB", direction: "lower", target: { kind: "baseline", tolerancePercent: 10 }, gate: "unjudged",
-    procedure: "During the same flood, the Ovis host process's user and system CPU time divided by the megabytes printed.",
+    procedure: "During the same flood, the CPU time the Ovis host process's threads ran (the kernel's per-thread counters, in nanoseconds), divided by the megabytes printed.",
     why: "The host serves every pane and every device; its cost per megabyte bounds how many busy agents one PC carries.",
   },
   {
