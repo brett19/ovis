@@ -43,6 +43,24 @@ describe("agent-only chat submit", () => {
     expect(paths).toEqual(["/ws?machine_id=east"]);
   });
 
+  it("settles the receipt before a synchronous transport close in the same send", async () => {
+    const { transport, ws, receive, sent } = fixture();
+    const write = ws.send;
+    ws.send = raw => {
+      write(raw);
+      if (sent.length === 1) receive(ready);
+      else {
+        receive(receipt);
+        ws.close();
+      }
+    };
+    const result = submitAgentMessageNow(transport, undefined, pane, "hi");
+    receive({ type: "features", features });
+    await expect(result).resolves.toEqual({ ok: true });
+    expect(sent).toHaveLength(2);
+    expect(ws.onmessage).toBeNull();
+  });
+
   it("never downgrades a targeted send when the remote bridge has only agent-only support", async () => {
     const { transport, receive, sent } = fixture();
     const result = submitAgentMessageNow(transport, undefined, pane, "hi", {

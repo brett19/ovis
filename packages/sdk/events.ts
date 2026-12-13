@@ -1,9 +1,9 @@
 import type { HerdrPane, SessionSnapshot } from "../protocol/protocol.ts";
-import type { ClientMessage, ClientRole, ServerFeature, ServerMessage } from "../protocol/socket-frames.ts";
+import type { ClientRole, ServerFeature, ServerMessage } from "../protocol/socket-frames.ts";
+import { OvisChannel } from "./channel.ts";
 import { OvisError, assertKnownKeys, toOvisError } from "./errors.ts";
 import {
   type OvisTransport,
-  type OvisWebSocketLike,
   readSnapshot,
   wsEventsPath,
 } from "./transport.ts";
@@ -156,7 +156,7 @@ function openEvents(
   const waiters: { resolve: (result: IteratorResult<OvisEvent>) => void; reject: (error: OvisError) => void }[] = [];
   /** Why the stream ended, given once to the next read after the queued events. */
   let failure: OvisError | undefined;
-  let ws: OvisWebSocketLike | undefined;
+  let channel: OvisChannel | undefined;
   let closed = false;
   let started = false;
   let initialSnapshotSeen = false;
@@ -253,26 +253,17 @@ function openEvents(
     }
   };
 
-  const send = (frame: ClientMessage): void => {
-    if (!ws || ws.readyState !== ws.OPEN) return;
+  const send = (write: (channel: OvisChannel) => void): void => {
+    if (!channel) return;
     try {
-      ws.send(JSON.stringify(frame));
+      write(channel);
     } catch (error) {
       failure = toOvisError(error, "unreachable", "socket_error");
       closeSync();
     }
   };
 
-  const handleMessage = (raw: unknown): void => {
-    if (closed) return;
-    let frame: ServerMessage;
-    try {
-      frame = JSON.parse(String(raw)) as ServerMessage;
-    } catch {
-      return;
-    }
-    if (typeof frame !== "object" || frame === null || typeof frame.type !== "string") return;
-
+  const handleMessage = (frame: ServerMessage): void => {
     if (!initialSnapshotSeen && frame.type === "features") {
       pendingFeatures = frame.features;
       pendingConnection = frame.connection;
@@ -299,8 +290,10 @@ function openEvents(
       });
       if (refreshAfterOpening && !resyncController) refresh();
       if (opening && paneId !== undefined && Array.isArray(features)) {
-        if (features.includes("conversation-watch-detached")) send({ type: "conversation-watch", pane_id: paneId, enabled: true, detached: true });
-        if (features.includes("prompt-watch")) send({ type: "prompt-watch", pane_id: paneId, enabled: true });
+        send(socket => {
+          if (features.includes("conversation-watch-detached")) socket.send({ type: "conversation-watch", pane_id: paneId, enabled: true, detached: true });
+          if (features.includes("prompt-watch")) socket.send({ type: "prompt-watch", pane_id: paneId, enabled: true });
+        });
       }
       return;
     }
@@ -332,21 +325,8 @@ function openEvents(
     resyncController = undefined;
     deferred.length = 0;
     finish();
-    const active = ws;
-    ws = undefined;
-    if (active !== undefined) {
-      active.onopen = null;
-      active.onmessage = null;
-      active.onclose = null;
-      active.onerror = null;
-      if (active.readyState === active.CONNECTING || active.readyState === active.OPEN) {
-        try {
-          active.close(1000, "Closed");
-        } catch {
-          // Ignore close errors during teardown.
-        }
-      }
-    }
+    channel?.dispose(1000, "Closed");
+    channel = undefined;
     flush();
   };
 
@@ -363,30 +343,24 @@ function openEvents(
     if (started || closed) return;
     started = true;
 
-    let socket: OvisWebSocketLike;
     try {
-      socket = transport.openSocket(path);
+      channel = new OvisChannel(transport, path);
     } catch (error) {
       failure = toOvisError(error, "unreachable", "socket_open_failed");
       closeSync();
       return;
     }
-    ws = socket;
-    const sendRole = () => {
-      if (closed || socket.readyState !== socket.OPEN) return;
-      if (role === "observe") {
-        send({ type: "role", mode: "observe" });
-      }
-    };
-    socket.onopen = sendRole;
-    socket.onmessage = (event) => handleMessage(event.data);
-    socket.onclose = () => closeSync();
-    socket.onerror = () => {
-      if (closed) return;
-      failure = new OvisError({ kind: "unreachable", code: "socket_error", message: "The session socket failed." });
-      closeSync();
-    };
-    if (socket.readyState === socket.OPEN) sendRole();
+    channel.subscribe({
+      opened: () => {
+        if (role === "observe") send(socket => socket.setRole(role));
+      },
+      frame: handleMessage,
+      closed: closeSync,
+      error: () => {
+        failure = new OvisError({ kind: "unreachable", code: "socket_error", message: "The session socket failed." });
+        closeSync();
+      },
+    });
   };
 
   const close = async (): Promise<void> => {

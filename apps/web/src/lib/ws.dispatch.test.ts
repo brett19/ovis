@@ -93,6 +93,38 @@ it("drops a frame that is not JSON and every frame of a socket it replaced, and 
   } finally { client.close(); }
 });
 
+it("uses an already open channel once, with the observer role ahead of attach and no duplicate replay", () => {
+  class AlreadyOpen extends FakeSocket {
+    override readyState = 1;
+  }
+  globals.WebSocket = AlreadyOpen;
+  const client = new HerdrSocket("ws://test/ws?machine_id=east&surface=browser");
+  try {
+    client.setMode("observe");
+    client.attach("p", 80, 24);
+    client.connect();
+    const socket = FakeSocket.last;
+    client.connect();
+    expect(FakeSocket.last).toBe(socket);
+    socket.open();
+    expect(socket.sent.map(frame => frame.type)).toEqual(["role", "attach"]);
+    expect(socket.sent[0]).toEqual({ type: "role", mode: "observe" });
+    const url = new URL(socket.url);
+    expect(url.searchParams.get("machine_id")).toBe("east");
+    expect(url.searchParams.get("surface")).toBe("browser");
+    expect(socket.sent[1]?.["receipt_resume_id"]).toBe(url.searchParams.get("receipt_resume_id"));
+    const heard: string[] = [];
+    client.on(frame => heard.push(frame.type));
+    socket.receive(null);
+    socket.receive({ type: 5 });
+    socket.receive(snapshot([]));
+    expect(heard).toEqual(["snapshot"]);
+  } finally {
+    client.close();
+    globals.WebSocket = FakeSocket;
+  }
+});
+
 it("applies a capability list before its listeners hear it, and ends a watch the server cannot keep only after that", () => {
   const { client, socket, heard } = opened();
   const seen: { listed: boolean; canWatch: boolean }[] = [];

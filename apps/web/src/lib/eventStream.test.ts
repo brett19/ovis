@@ -85,6 +85,21 @@ describe("the app's event stream", () => {
     stop();
   });
 
+  it("cancels a replacement if the stream recovers or its owner stops during the closed callback", () => {
+    const stop = keepEventStream("/api/machines/events", handlers, open);
+    last().refuse();
+    last().open();
+    jest.advanceTimersByTime(STREAM_REOPEN_MAX_MS);
+    expect(sources).toHaveLength(1);
+    stop();
+
+    const stopDuringClose = keepEventStream("/api/machines/events", { ...handlers, closed: () => stopDuringClose() }, open);
+    last().refuse();
+    jest.advanceTimersByTime(STREAM_REOPEN_MAX_MS);
+    expect(sources).toHaveLength(2);
+    expect(last().closedByApp).toBe(true);
+  });
+
   it("opens nothing more once stopped, and hears nothing from a stream it replaced", () => {
     const stop = keepEventStream("/api/machines/events", handlers, open);
     const first = last();

@@ -6,10 +6,10 @@ import type { PaneReadResult, ReadFormat, ReadSource } from "../protocol/runtime
 import { inputReady, missingSubmitFeature, submitFrame, submitReceipts, SUBMIT_TIMEOUT_MS, type SubmitDelivery } from "../protocol/submit.ts";
 import { submitNotTyped } from "../protocol/submit-outcome.ts";
 import type { ClientMessage, PendingMessage, ServerFeature, ServerMessage } from "../protocol/socket-frames.ts";
+import { OvisChannel } from "./channel.ts";
 import { OvisError, assertKnownKeys, toOvisError } from "./errors.ts";
 import {
   type OvisTransport,
-  type OvisWebSocketLike,
   machinePath,
   readSnapshot,
   requestJson,
@@ -118,9 +118,9 @@ function submitOverWebSocket(
       return;
     }
 
-    let ws: OvisWebSocketLike;
+    let channel: OvisChannel;
     try {
-      ws = transport.openSocket(wsEventsPath(machineId));
+      channel = new OvisChannel(transport, wsEventsPath(machineId));
     } catch (error) {
       reject(toOvisError(error, "unreachable", "socket_open_failed"));
       return;
@@ -136,17 +136,7 @@ function submitOverWebSocket(
       phase = "done";
       clearTimeout(deadline);
       signal?.removeEventListener("abort", onAbort);
-      ws.onopen = null;
-      ws.onmessage = null;
-      ws.onclose = null;
-      ws.onerror = null;
-      if (ws.readyState === ws.CONNECTING || ws.readyState === ws.OPEN) {
-        try {
-          ws.close(1000, "Done");
-        } catch {
-          // Ignore close errors.
-        }
-      }
+      channel.dispose(1000, "Done");
     };
 
     const fail = (error: OvisError) => {
@@ -175,7 +165,7 @@ function submitOverWebSocket(
 
     const send = (frame: ClientMessage) => {
       try {
-        ws.send(JSON.stringify(frame));
+        if (!channel.send(frame)) lost("socket_closed");
       } catch {
         lost("socket_error");
       }
@@ -195,14 +185,7 @@ function submitOverWebSocket(
       send({ type: "attach", pane_id: paneId, cols: 80, rows: 24, keep_size: true });
     };
 
-    ws.onmessage = (event) => {
-      let frame: ServerMessage;
-      try {
-        frame = JSON.parse(String(event.data)) as ServerMessage;
-      } catch {
-        return;
-      }
-      if (!frame || phase === "done") return;
+    const handleMessage = (frame: ServerMessage) => {
       if (phase === "features" && (frame.type === "features" || frame.type === "snapshot")) {
         checkAndAttach(Array.isArray(frame.features) ? frame.features : []);
       } else if (frame.type === "role-ack" && frame.mode === "observe") {
@@ -259,8 +242,11 @@ function submitOverWebSocket(
       }
     };
 
-    ws.onclose = () => lost("socket_closed");
-    ws.onerror = () => lost("socket_error");
+    channel.subscribe({
+      frame: handleMessage,
+      closed: () => lost("socket_closed"),
+      error: () => lost("socket_error"),
+    });
   });
 }
 
