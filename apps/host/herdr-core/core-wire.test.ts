@@ -3028,6 +3028,19 @@ describe("another machine of the core, as its own PC (#2497)", () => {
     expect(started["on"]).toBe("lab-id");
   });
 
+  it("rechecks a card after looking up the machine for a named key", async () => {
+    let current = true;
+    const { socket, cores } = await setup(listed(), {
+      "machine.list": () => {
+        current = false;
+        return { machines: [{ name: "lab", id: "lab-id", host: "lab", state: "connected", target: "lab", version: "0.1.17" }] };
+      },
+    }, undefined, "lab");
+    const key = paneSendKeys("t1", ["down"], socket, () => true, async () => current, true, inputLedger.handOff("t1", ovisWriter("card")));
+    await expect(key).rejects.toMatchObject({ code: "cancelled" });
+    expect(cores.flatMap(core => core.calls).some(call => call.method === "terminal.keys")).toBe(false);
+  });
+
   it("reaches no other machine that took its name after a rename", async () => {
     // lab was renamed, and vps took the name lab: its id is not lab's
     const { socket, cores } = await setup(listed(), { "machine.list": () => ({ machines: [{ name: "lab", id: "vps-id", host: "vps", state: "connected", target: "vps", version: "0.1.17" }] }) }, undefined, "lab");
