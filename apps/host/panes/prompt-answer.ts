@@ -32,7 +32,7 @@ import { withRecord } from "../dialogs/record.ts";
 import { recordFor, recordRequest, recordSettled, type RecordOutcome } from "./record-cards.ts";
 import { agentDriver } from "../agents/agent-driver.ts";
 import { codexSelectionCurrent } from "../agents/codex/codex-send.ts";
-import { agySelection } from "../agents/agy/agy-selection.ts";
+import { agySelection } from "./agy-selection.ts";
 import { answerOmoPending } from "../agents/omo/omo-answer.ts";
 import { answerTime } from "./answer-time.ts";
 import { omoPaneSocket } from "./omo-pane-socket.ts";

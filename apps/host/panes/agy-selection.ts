@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 import { lstatSync } from "node:fs";
-import { paneRead } from "../../herdr/client.ts";
-import { writtenSessions } from "../../panes/transcript-state.ts";
-import { FileBusyError } from "../../platform/file-pool.ts";
-import { agyCatalogOffThread, agyDatabasePath, AgyUnavailable } from "./agy.ts";
-import { agyFreshSession, resolveAgyStore, sameAgyStore } from "./agy-store.ts";
+import { paneRead } from "../herdr/client.ts";
+import { writtenSessions } from "./transcript-state.ts";
+import { FileBusyError } from "../platform/file-pool.ts";
+import { agyCatalogOffThread, agyDatabasePath, AgyUnavailable } from "../agents/agy/agy.ts";
+import { agyFreshSession, resolveAgyStore, sameAgyStore } from "../agents/agy/agy-store.ts";
 
 /** Private generation for pane writes and card IDs. Not a session-addressable transport. */
 export async function agySelection(paneId: string): Promise<string | null> {

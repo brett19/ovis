@@ -1,5 +1,5 @@
 import { agentSessionKey, OVIS_CODEX_SOURCE, sessionBinding } from "../../../packages/protocol/live-session.ts";
-import { agySelection } from "../agents/agy/agy-selection.ts";
+import { agySelection } from "../panes/agy-selection.ts";
 import { withoutTrailingBreaks } from "../../../packages/protocol/launch-rules.ts";
 import { stripVTControlCharacters } from "node:util";
 import type { HerdrPane } from "../../../packages/protocol/protocol.ts";

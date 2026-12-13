@@ -38,7 +38,7 @@ import { OMO_FORM_RE, omoAskOf, omoAsksFor } from "../agents/omo/omo-questions.t
 import type { AnswerClock } from "./answer-time.ts";
 import { codexQueuedPrompt, queuedQuestionCount } from "../agents/codex/codex-queue.ts";
 import { codexSelectionCurrent } from "../agents/codex/codex-send.ts";
-import { agySelection } from "../agents/agy/agy-selection.ts";
+import { agySelection } from "./agy-selection.ts";
 import { OpenCodePromptState } from "../agents/opencode/opencode-prompt.ts";
 import { approvalHub, chatSent, heldCandidate, heldCandidates } from "./command-sends.ts";
 import { agyAskSeen, answersUnderWay, answerTurns, appliedClaudeReads, asked, askings, contentId, defaultOpenCodeState, FALLBACK_LOGGED_MAX, fallbackLogged, FORM_SETTLE_MS, formsAnswered, type OmpLookups, ompLookups, openCodeClosed, promptEpoch, QUEUE_ROLLOUT_MS, queueFronts, queueRollouts, trustsAnswered, waitingAskingId } from "./prompt-askings.ts";

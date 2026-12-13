@@ -7,7 +7,7 @@ import type { InteractivePrompt } from "../../../packages/protocol/protocol.ts";
 import { agentPickerOwnsScreen, parseFallbackPrompt } from "../dialogs/fallback.ts";
 import { handlePromptRequest } from "./prompt.ts";
 import * as recordCards from "./record-cards.ts";
-import * as agy from "../agents/agy/agy-selection.ts";
+import * as agy from "./agy-selection.ts";
 
 // `front`: the pane's foreground process when it is the terminal's first program (pid 4100, its own group's leader)
 // `automatic`: per key or text write, whether it was asked as automatic input (no person's draft for herdr-core)

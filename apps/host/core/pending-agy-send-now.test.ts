@@ -4,7 +4,7 @@
 // pending-turn-gate.test.ts. `on.keys` is what herdr and agy do as a key lands; `on.read` runs at each screen read.
 import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
 import * as herdr from "../herdr/client.ts";
-import * as agy from "../agents/agy/agy-selection.ts";
+import * as agy from "../panes/agy-selection.ts";
 import * as processStart from "../platform/process-start.ts";
 import { connectionData } from "./connections.ts";
 import { createPendingDelivery, FIRST_MESSAGE_OWNER } from "./pending.ts";

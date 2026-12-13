@@ -8,7 +8,7 @@ import { paneConversation } from "../../panes/conversation.ts";
 import { forgetTranscriptState } from "../../panes/transcript-state.ts";
 import { holdForLife } from "../../platform/owner-guard.ts";
 import { resolveAgyStore } from "./agy-store.ts";
-import { agySelection } from "./agy-selection.ts";
+import { agySelection } from "../../panes/agy-selection.ts";
 
 const pane = {
   pane_id: "left", terminal_id: "left", tab_id: "tab", workspace_id: "ws",

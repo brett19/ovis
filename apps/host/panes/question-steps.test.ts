@@ -24,7 +24,7 @@ function lapsing(): { options: PromptRequestOptions; lapse: () => void; clock: T
 import { omoAskOf } from "../agents/omo/omo-questions.ts";
 import { ANSI_RE, type OmoAsk, parsedByPublicPrompt } from "../dialogs/shared.ts";
 import * as transcriptPaths from "./transcript-paths.ts";
-import * as agy from "../agents/agy/agy-selection.ts";
+import * as agy from "./agy-selection.ts";
 import { ConversationNotStarted, ConversationUnavailable } from "../agents/common/conversation-shared.ts";
 import { typingLeases } from "../terminal/typing-lease.ts";
 
