@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { HerdrPane, InteractivePrompt, SessionSnapshot } from "../../../packages/protocol/protocol.ts";
 import { agentDriver } from "../agents/agent-driver.ts";
+import { OVIS_CODEX_SOURCE } from "../../../packages/protocol/live-session.ts";
 import { labelledAgent } from "../../../packages/protocol/supported-agents.ts";
 import { ompTranscriptPath, paneRunsOmo } from "./transcript-paths.ts";
 import { ConversationNotStarted } from "../agents/common/conversation-shared.ts";
@@ -229,6 +230,14 @@ async function withOmpMarkdown(paneId: string, cwd: string, prompt: InteractiveP
   const bound = ompStepPrompt(called.prompt, open, path);
   const rebind = (card: InteractivePrompt): InteractivePrompt => ompStepPrompt(ompCallPrompt(card, open, path).prompt, open, path);
   return { prompt: markdown ? ompMarkdownPrompt(bound, open) : bound, unverified: unverified ?? called.unverified, rebind };
+}
+
+const queueSources = new WeakMap<ParsedPrompt, { path: string; cwd: string; home: string | undefined; selected: boolean }>();
+
+async function queuePath(paneId: string, cwd: string, codexHome?: string): Promise<string | null> {
+  const store = await paneCodexHomePlaced(paneId, codexHome);
+  if (!store.placed) return null;
+  return (await codexTranscriptPath(paneId, cwd, store.home, undefined, false, !codexHome))?.path ?? null;
 }
 
 export async function readKnownPrompt(
@@ -624,10 +633,11 @@ export async function readKnownPrompt(
   }
   if (count === 0 || !pane.cwd) return { prompt, screen, inputUnverified, ...(settled ? { settled } : {}) };
   let rollout = queueRollouts.get(paneId);
-  const selection = pane.agent_session?.selection;
-  if (!rollout || rollout.selection !== selection || Date.now() - rollout.at > QUEUE_ROLLOUT_MS) {
-    const store = await paneCodexHomePlaced(paneId, codexHome);
-    const path = (await codexTranscriptPath(paneId, pane.cwd, store.home, undefined, false, store.placed && !codexHome))?.path ?? null;
+  const selection = pane.agent_session?.source === OVIS_CODEX_SOURCE ? pane.agent_session.selection : undefined;
+  if (!selection || !rollout?.path || rollout.selection !== selection || Date.now() - rollout.at > QUEUE_ROLLOUT_MS) {
+    const path = await queuePath(paneId, pane.cwd, codexHome);
+    // The queue can open while its rollout is being matched. A stale read must not end the asking.
+    if (path === null && queuedQuestionCount(await liveScreen(paneId)) !== count) return { prompt: null, stale: true };
     if (!codexSelectionCurrent({ ...pane, pane_id: paneId })) return { prompt: null, stale: true };
     if (rollout?.selection !== selection) queueFronts.delete(paneId);
     rollout = { path, at: Date.now(), selection };
@@ -637,10 +647,11 @@ export async function readKnownPrompt(
   try {
     const front = queueFronts.get(paneId);
     if (front && front.rollout !== rollout.path) queueFronts.delete(paneId);
-    return {
-      prompt: rollout.path ? codexQueuedPrompt(screen, await unansweredCodexQuestions(rollout.path), front?.rollout === rollout.path ? front : null) : null,
-      screen,
-    };
+    if (!rollout.path) return { prompt: null, screen };
+    const queued = codexQueuedPrompt(screen, await unansweredCodexQuestions(rollout.path), front?.rollout === rollout.path ? front : null);
+    const parsed = queued && parsedByPublicPrompt.get(queued);
+    if (parsed) queueSources.set(parsed, { path: rollout.path, cwd: pane.cwd, home: codexHome, selected: !!selection });
+    return { prompt: queued, screen };
   } catch {
     return { prompt: null, screen };
   }
@@ -692,8 +703,10 @@ export async function openQueuedQuestion(paneId: string, queued: ParsedPrompt, c
     if (opened?.responder !== "codex-async-question") continue;
     if (sameText(opened.question, queued.question) && opened.options.length === queued.options.length
       && opened.options.every((option, index) => sameText(option.label, queued.options[index]!.label))) return publicPrompt(opened);
-    const rollout = queueRollouts.get(paneId)?.path;
-    if (rollout) queueFronts.set(paneId, { question: opened.question, options: opened.options.map((option) => option.label), rollout });
+    const source = queueSources.get(queued);
+    if (source && (source.selected || await queuePath(paneId, source.cwd, source.home).catch(() => null) === source.path) && current()) {
+      queueFronts.set(paneId, { question: opened.question, options: opened.options.map((option) => option.label), rollout: source.path });
+    }
     if (queueFronts.size > 64) queueFronts.delete(queueFronts.keys().next().value!);
     break;
   }
