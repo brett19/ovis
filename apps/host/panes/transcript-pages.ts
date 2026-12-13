@@ -5,7 +5,7 @@ import { defaultCodexHome, readRange } from "../agents/codex/codex.ts";
 import { ompBlobStore } from "../agents/omp/omp.ts";
 import { cmdModelCatalogPath } from "../agents/cmd/cmd.ts";
 import { transcriptReader } from "../agents/agent-driver.ts";
-import { collectSubagentIds } from "../agents/agent-transcript.ts";
+import { collectSubagentIds, type StreamReader } from "../agents/agent-transcript.ts";
 import { withAgyHistory, type AgyProjection } from "../agents/agy/agy.ts";
 import { FileBusyError } from "../platform/file-pool.ts";
 import { withinRetentionBudget } from "../platform/retention-budget.ts";
@@ -227,7 +227,7 @@ const LIVE_TURN_BYTES = 2 * TRANSCRIPT_WINDOW_BYTES;
 const liveTurnBudget = (source: StreamSource) => source === "omo-transcript" || source === "gjc-transcript" ? "omo-gjc"
   : source === "pi-transcript" || source === "cmd-transcript" ? "pi-cmd" : "codex-omp-claude";
 
-function incrementalLiveTurn(path: string, stream: TranscriptStream, source: StreamSource, start: number, before: SettledTurns): { turns: ConversationTurn[]; metadata: ConversationMetadata } {
+function incrementalLiveTurn(path: string, stream: TranscriptStream, source: StreamSource, start: number, before: SettledTurns, createParser: NonNullable<StreamReader["incremental"]>): { turns: ConversationTurn[]; metadata: ConversationMetadata } {
   let cached = liveTranscriptTurns.get(path);
   if (cached && (cached.source !== source || cached.id !== stream.id || cached.start !== start
     || cached.pageStart !== before.start || cached.prefixBoundary !== before.tail || cached.piAgentDir !== before.piAgentDir || cached.catalogs !== before.catalogs || cached.scanned > stream.length
@@ -258,7 +258,7 @@ function incrementalLiveTurn(path: string, stream: TranscriptStream, source: Str
   }
   if (!cached) {
     const subagents = source === "claude-transcript" ? { ids: new Set<string>(), details: new Map<string, SubagentDetail>() } : undefined;
-    const parser = transcriptReader(source).incremental!({
+    const parser = createParser({
       path, subagents: subagents?.details, noticed: new Set(before.noticed), taskTitles: new Map(before.taskTitles),
       omoAskIds: source === "omo-transcript" ? new Map(before.omoAsks) : undefined,
     });
@@ -351,8 +351,9 @@ function liveTurns(path: string, stream: TranscriptStream, source: StreamSource,
   }
   settled.observedEnd = stream.length;
   rememberPage(settledTurns, key, settled, 8);
-  if (transcriptReader(source).incremental) {
-    const live = incrementalLiveTurn(path, stream, source, last, settled);
+  const createParser = transcriptReader(source).incremental;
+  if (createParser) {
+    const live = incrementalLiveTurn(path, stream, source, last, settled, createParser);
     return { turns: [...settled.turns, ...live.turns], metadata: live.metadata };
   }
   const text = readStream(stream, last, stream.length).toString("utf8");

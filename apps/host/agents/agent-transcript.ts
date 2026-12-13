@@ -19,7 +19,7 @@ import { museSession, MuseUnavailable, parseMuseTranscript } from "./muse/muse.t
 import { ompBlobStore } from "./omp/omp.ts";
 import { opencodeConversation } from "./opencode/opencode.ts";
 
-interface ParseContext {
+export interface ParseContext {
   path: string;
   taskTitles?: Map<string, string> | undefined;
   noticed?: Set<string> | undefined;
@@ -30,7 +30,7 @@ interface ParseContext {
 
 export interface StreamReader {
   parse(text: string, context: ParseContext): ConversationTurn[];
-  incremental?(context: ParseContext): TranscriptParser;
+  readonly incremental?: (context: ParseContext) => TranscriptParser;
 }
 
 /** Only native notification records name metadata files. Quoted tool output names none. */
@@ -106,7 +106,7 @@ export const pageReaders = {
   kiro: kiroConversation,
   devin: ({ session, cwd, path }, page) => devinConversation(session, cwd, page, path),
   hermes: ({ sessionId, path }, page) => hermesConversationPage(sessionId, path, page),
-  opencode({ session, path }, page) {
+  opencode: ({ session, path }, page) => {
     const answer = opencodeConversation(path, session, page);
     if (answer.kind === "history_changed") throw new HistoryChanged();
     if (answer.kind === "unavailable") throw new ConversationUnavailable(answer.reason);

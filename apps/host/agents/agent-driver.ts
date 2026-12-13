@@ -1,5 +1,7 @@
-import type { SHELL_AGENT_KINDS } from "../../../packages/hc/agent-identity.ts";
+import { isCmdProcess, type SHELL_AGENT_KINDS } from "../../../packages/hc/agent-identity.ts";
 import type { HerdrPane } from "../../../packages/protocol/protocol.ts";
+import type { PaneProcessInfoProcess } from "../../../packages/protocol/runtime-api.ts";
+import { userHome } from "../../../packages/protocol/user-home.ts";
 import type { SessionHistoryAgent } from "../../../packages/protocol/session-history.ts";
 import { claudeApprovals } from "../approvals/claude.ts";
 import { cmdApprovals, cmdLauncher } from "../approvals/cmd.ts";
@@ -23,6 +25,9 @@ import type { CommandDataRoute, DataSent, TextSent } from "./common/command-driv
 import { ConversationUnavailable, type StreamSource } from "./common/conversation-shared.ts";
 import type { ModelControl } from "./common/model-control.ts";
 import { sessionResume } from "./common/resume.ts";
+import { isDshProcess } from "./dsh/dsh.ts";
+import { isGjcProcess } from "./gjc/gjc-runtime.ts";
+import { isOmoProcess, omoProcessIdentity } from "./omo/omo.ts";
 import { startDshTui } from "./dsh/dsh-launch.ts";
 import { omoCommand, sendOmoCommand } from "./omo/omo-send.ts";
 import { parseGjcSuggestion, parseOmpSuggestion } from "./omp/omp-input.ts";
@@ -32,6 +37,8 @@ type Launcher = { program: string; abandon(): void };
 interface ShellLaunch {
   readonly shell: true;
   readonly windows: boolean;
+  readonly process: (argv: readonly string[]) => boolean;
+  readonly foreground?: (entry: PaneProcessInfoProcess) => boolean;
   readonly start?: typeof startDshTui;
   readonly mod?: (hub: ApprovalHub, paneId: string, executable: string, args: string[] | undefined, plain: string[] | undefined) => Launcher | undefined;
 }
@@ -44,7 +51,7 @@ interface NativeLaunch {
 
 interface CommandDriver {
   route(name: string, text: string): CommandDataRoute | null;
-  offers?(paneId: string, name: string): boolean;
+  readonly offers?: (paneId: string, name: string) => boolean;
   send(context: OpenCodeCommandContext & { omoSocket(): Promise<string | null> }, route: CommandDataRoute): Promise<DataSent | null>;
 }
 
@@ -59,7 +66,9 @@ export interface AgentDriver {
   };
   readonly rewriteCommand?: (text: string) => string;
   readonly backslashContinuesLine?: true;
+  /** Choices for launching a new process, independent of controls on a running pane. */
   readonly models?: ModelProbe;
+  /** Model and reasoning controls bound to the process occupying this pane. */
   readonly model?: (pane: HerdrPane, host: ModelHost) => ModelControl | null | Promise<ModelControl | null>;
   readonly terminalModelReason?: (canType: boolean) => string;
   readonly launch: ShellLaunch | NativeLaunch;
@@ -94,7 +103,7 @@ const drivers = {
   },
   codex: {
     models: codexProbe, model: codexModel, commands: codexCommands, text: { accepts: codexTakesAsData, send: sendCodexTextAsData },
-    prompt: dialogs("codex", { live: { bind: withServedAsk, answer: answerServed, closed: questionClosed } }), stream: streamReaders.codex, resume: sessionResume("codex"),
+    prompt: dialogs("codex", { live: { responder: "codex-question", bind: withServedAsk, answer: answerServed, closed: questionClosed } }), stream: streamReaders.codex, resume: sessionResume("codex"),
     launch: { program(servers, paneId, args, version) {
       const program = servers.launch(paneId, args, version);
       return program == null ? undefined : { program, abandon: () => servers.abandon(paneId, program) };
@@ -107,7 +116,10 @@ const drivers = {
   },
   omo: {
     models: cliProbe("omo"),
-    model: socketModel, commands: omoCommands, approval: omoApprovals, launch: { shell: true, windows: true },
+    model: socketModel, commands: omoCommands, approval: omoApprovals, launch: {
+      shell: true, windows: true, process: isOmoProcess,
+      foreground: entry => omoProcessIdentity(entry, "", userHome()) !== null,
+    },
     prompt: dialogs("omo"), stream: streamReaders.omo, resume: sessionResume("omo", "--session"),
   },
   omp: {
@@ -124,16 +136,16 @@ const drivers = {
   cmd: {
     models: cliProbe("cmd"),
     approval: cmdApprovals, prompt: dialogs("cmd"), stream: streamReaders.cmd, resume: sessionResume("cmd"),
-    launch: { shell: true, windows: false, mod(hub, paneId, executable, args, plain) {
+    launch: { shell: true, windows: false, process: isCmdProcess, mod(hub, paneId, executable, args, plain) {
       if (args?.[0] !== "--mod" || !args[1] || args.length !== (plain?.length ?? 0) + 2) return undefined;
       return { program: cmdLauncher(args[1], executable, plain ?? []), abandon: () => hub.forget(paneId) };
     } },
   },
   gjc: {
-    launch: { shell: true, windows: true }, prompt: dialogs("gjc", { suggestion: parseGjcSuggestion }),
+    launch: { shell: true, windows: true, process: isGjcProcess }, prompt: dialogs("gjc", { suggestion: parseGjcSuggestion }),
     stream: streamReaders.gjc, resume: sessionResume("gjc"),
   },
-  "dsh-tui": { launch: { shell: true, windows: false, start: startDshTui }, prompt: dialogs("dsh-tui", { blockedOnly: true }), page: pageReaders.dsh },
+  "dsh-tui": { launch: { shell: true, windows: false, process: isDshProcess, start: startDshTui }, prompt: dialogs("dsh-tui", { blockedOnly: true }), page: pageReaders.dsh },
   opencode: {
     commands: { route: openCodeCommand, send: sendOpenCodeCommand }, prompt: dialogs("opencode"),
     page: pageReaders.opencode, resume: sessionResume("opencode"),
@@ -150,23 +162,25 @@ const drivers = {
 } satisfies Registry;
 
 const registrations: Readonly<Record<string, Registration>> = drivers;
+const registered = new Map<string, AgentDriver>(Object.entries(registrations).map(([agent, driver]) => [agent, {
+  launch: {}, ...driver, source: AGENT_SOURCES[agent], readVersion: versionReader(agent),
+}]));
 
 export function agentDriver<K extends keyof typeof drivers>(agent: K): AgentDriver & (typeof drivers)[K];
 export function agentDriver(agent: string | null | undefined): AgentDriver;
 export function agentDriver(agent: string | null | undefined): AgentDriver {
-  const driver = agent && Object.hasOwn(registrations, agent) ? registrations[agent] : undefined;
-  return {
-    launch: {}, ...driver,
-    source: agent && Object.hasOwn(AGENT_SOURCES, agent) ? AGENT_SOURCES[agent] : undefined,
-    readVersion: versionReader(agent),
-  };
+  const driver = agent ? registered.get(agent) : undefined;
+  if (driver) return driver;
+  // An extra catalog source may list commands. It can never opt itself into native execution.
+  const source = agent && Object.hasOwn(AGENT_SOURCES, agent) ? AGENT_SOURCES[agent] : undefined;
+  return { source, launch: {}, readVersion: undefined };
 }
 
 /** For the hub and drift checks. A driver supplies its hook exactly once. */
 export const driverApprovals: readonly ApprovalAdapter[] = Object.values(registrations).flatMap(driver => driver.approval ?? []);
 
 export function transcriptReader(source: StreamSource): StreamReader {
-  const reader = agentDriver(source.slice(0, -"-transcript".length)).stream;
+  const reader = registered.get(source.slice(0, -"-transcript".length))?.stream;
   if (!reader) throw new ConversationUnavailable("no_recognized_transcript");
   return reader;
 }

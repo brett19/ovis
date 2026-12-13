@@ -566,7 +566,7 @@ export async function readKnownPrompt(
     };
     prompt = rebind(prompt);
   }
-  if (prompt && dialogs?.live && responder === "codex-question") {
+  if (prompt && dialogs?.live && responder === dialogs.live.responder) {
     const live = dialogs.live;
     rebind = card => {
       const parsed = parsedByPublicPrompt.get(card);

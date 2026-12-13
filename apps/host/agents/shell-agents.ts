@@ -12,25 +12,17 @@
 import { isAbsolute } from "node:path";
 import { HerdrError, paneProcessInfo } from "../herdr/client.ts";
 import { admitted, ovisWriter, sendKeys, sendText } from "../terminal/input-ledger.ts";
-import { isCmdProcess, type SHELL_AGENT_KINDS } from "../../../packages/hc/agent-identity.ts";
+import { SHELL_AGENT_KINDS } from "../../../packages/hc/agent-identity.ts";
 import { agentDriver } from "./agent-driver.ts";
-import { isDshProcess } from "./dsh/dsh.ts";
-import { isGjcProcess } from "./gjc/gjc-runtime.ts";
-import { isOmoProcess, omoProcessIdentity } from "./omo/omo.ts";
 import { plainPosixShell, quote, shellCommandLine } from "../platform/shell-quote.ts";
 import { descendantArgv, windowsProcessTable } from "../platform/windows-processes.ts";
-import { userHome } from "../../../packages/protocol/user-home.ts";
 import { isExecutableFile, loginShell, type LoginPathProbe, type LoginPathResult } from "../platform/login-shell.ts";
 import { defaultAgentPathProbe, paneShell } from "./common/shell-agent.ts";
 
-export const SHELL_AGENTS: Readonly<Record<string, (argv: readonly string[]) => boolean>> = Object.freeze({
-  omo: isOmoProcess,
-  gjc: isGjcProcess,
-  // dsh-tui's host process (node …/@deepseek-harness-tui/dsh-tui/lib/…/host-entry.js), behind its launcher shims
-  "dsh-tui": isDshProcess,
-  // not on Windows, where `cmd` is cmd.exe
-  cmd: isCmdProcess,
-} satisfies Record<(typeof SHELL_AGENT_KINDS)[number], (argv: readonly string[]) => boolean>);
+/** Only the fixed shell kinds may be discovered on PATH or started by typing. */
+export const SHELL_AGENTS: Readonly<Record<string, (argv: readonly string[]) => boolean>> = Object.freeze(
+  Object.fromEntries(SHELL_AGENT_KINDS.map(kind => [kind, agentDriver(kind).launch.process])),
+);
 
 export function isShellAgentKind(kind: string): boolean { return agentDriver(kind).launch.shell === true; }
 
@@ -172,8 +164,8 @@ const processInfo = (paneId: string) => paneProcessInfo(paneId).catch(() => null
  */
 export async function startShellAgent(kind: string, paneId: string, args: string[] = [], options: { command?: string; timeoutMs?: number; locator?: ShellAgentLocator; env?: Record<string, string> } = {}): Promise<number | null> {
   const { launch } = agentDriver(kind);
-  const isProcess = launch.shell ? SHELL_AGENTS[kind] : undefined;
-  if (!isProcess) throw new Error(`${kind} is not a shell-started agent`);
+  if (!launch.shell) throw new Error(`${kind} is not a shell-started agent`);
+  const isProcess = launch.process;
   const windows = process.platform === "win32";
   if (options.command !== undefined || !windows) {
     let command = options.command;
@@ -187,7 +179,7 @@ export async function startShellAgent(kind: string, paneId: string, args: string
     // the look at the shell runs once the pane's write gate admitted the line, held until it is typed: a typing lease's
     // holder could start a program in that shell meanwhile (apps/host/terminal/input-ledger.ts)
     await admitted(paneId, ovisWriter("agent"), async () => {
-      if (!launch.shell || !launch.mod) return undefined;
+      if (!launch.mod) return undefined;
       // Looking up the executable can run a login shell. Read the pane after that wait, just before writing.
       const info = await processInfo(paneId);
       const shellPid = info?.shell_pid;
@@ -216,7 +208,7 @@ export async function startShellAgent(kind: string, paneId: string, args: string
   const deadline = Date.now() + (options.timeoutMs ?? 60_000);
   while (Date.now() < deadline) {
     const info = await processInfo(paneId);
-    const started = info?.foreground_processes?.find((entry) => kind === "omo" ? omoProcessIdentity(entry, "", userHome()) !== null : isProcess(entry.argv ?? []));
+    const started = info?.foreground_processes?.find((entry) => launch.foreground?.(entry) ?? isProcess(entry.argv ?? []));
     if (started) return started.pid;
     const shellPid = info?.shell_pid;
     if (windows && typeof shellPid === "number" && descendantArgv(await windowsProcessTable(Math.max(500, Math.min(10_000, deadline - Date.now()))), shellPid).some(isProcess)) return null;

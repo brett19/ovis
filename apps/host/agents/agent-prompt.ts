@@ -16,6 +16,7 @@ export interface PromptDriver {
   };
   approval?: { responder: string; bind: typeof withRecord };
   live?: {
+    responder: string;
     bind(paneId: string, card: ParsedPrompt): ParsedPrompt;
     answer(paneId: string, card: ParsedPrompt, answer: PromptAnswer): "sent" | "gone" | null;
     closed(paneId: string, card: ParsedPrompt): boolean;
