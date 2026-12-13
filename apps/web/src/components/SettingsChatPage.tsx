@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AppWindow, AudioLines, Brain, ClipboardPaste, CornerDownLeft, ExternalLink as ExternalLinkIcon, FileClock, FilePen, Globe, Languages, Layers, ListCollapse, MessageSquareReply, Mic, MoveHorizontal, PanelRight, Plus, Send, Sparkles, TextCursorInput, WandSparkles, WrapText, X, type LucideIcon } from "lucide-react";
+import { AppWindow, AudioLines, Brain, ClipboardPaste, CornerDownLeft, ExternalLink as ExternalLinkIcon, FileClock, FilePen, Globe, Languages, Layers, ListCollapse, ListEnd, MessageSquareReply, Mic, MoveHorizontal, PanelRight, Plus, Send, Sparkles, TextCursorInput, WandSparkles, WrapText, X, type LucideIcon } from "lucide-react";
 
 import { FILE_OPEN_TARGETS } from "../lib/filePresentation.ts";
 import { WEB_LINK_TARGETS } from "../lib/webPanel.ts";
@@ -125,10 +125,14 @@ export function ChatPage() {
 
       <VoiceMain />
 
-      <SettingsFold kind="more" keys={["autoSendQueued", "wrapCode", "editTextFiles", "reopenFileOnReturn", "filesPanel", "reuseExternalLinkTab", ...(settings.voiceInput === "off" ? [] : ["voiceLanguage", "voiceEngine", "voicePolishChat", "voicePolishTerminal"] as const)]}>
+      <SettingsFold kind="more" keys={["autoSendQueued", "queueToAgent", "wrapCode", "editTextFiles", "reopenFileOnReturn", "filesPanel", "reuseExternalLinkTab", ...(settings.voiceInput === "off" ? [] : ["voiceLanguage", "voiceEngine", "voicePolishChat", "voicePolishTerminal"] as const)]}>
         <SettingsGroup title={t("Composer")} section="composer-more">
           <SettingsRow icon={Send} label={t("Send queued messages automatically")} description={t("On every device, a message sent while the agent is working goes by itself when the agent finishes. When off, it waits until you press Send now.")} reset={["autoSendQueued"]}>
             <Toggle label={t("Send queued messages automatically")} checked={settings.autoSendQueued} onChange={(autoSendQueued) => update({ autoSendQueued })} />
+          </SettingsRow>
+          <SettingsRow icon={ListEnd} label={t("Use native queueing when available")} description={t("On every device, a message sent while an agent that keeps its own queue is working goes into that queue at once, as Enter does in the terminal, so it runs even if this device disconnects. Today that is Claude Code. Other agents, and a box holding a draft, keep Ovis's queue.")} reset={["queueToAgent"]}
+            condition={settings.autoSendQueued ? undefined : <span className="settings-condition">{t("Needs Send queued messages automatically.")}</span>}>
+            <Toggle label={t("Use native queueing when available")} checked={settings.autoSendQueued && settings.queueToAgent} disabled={!settings.autoSendQueued} onChange={(queueToAgent) => update({ queueToAgent })} />
           </SettingsRow>
         </SettingsGroup>
         <SettingsGroup title={t("Files")} section="file-viewer-more">

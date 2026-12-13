@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useRef, type MutableRefObject } from "react";
 import { ApiError } from "@ovis/sdk/host";
 import { answerFromText, answerRefusal, needsConfirmation, type TypedAnswer } from "./promptAnswer.ts";
-import { composerDelivery, composerMessage, pendingActionUncertain, submitNote, submitNotTyped, submitRefusal, type DraftRefusal } from "./compose.ts";
+import { agentQueuesEnter, composerDelivery, composerMessage, pendingActionUncertain, submitNote, submitNotTyped, submitRefusal, type DraftRefusal } from "./compose.ts";
 import type { PaneSubmitRetention } from "./paneSubmitRetention.ts";
 import { pendingMessages, UNCONFIRMED_SEND } from "./pendingMessages.ts";
 import { paneStorageId } from "../../../../packages/protocol/machines.ts";
@@ -45,7 +45,9 @@ export interface ComposerSendsDeps {
   secretRef: MutableRefObject<string | null>;
   setPendingAnswer: (answer: { pane: string; promptId: string; answer: Pick<PromptAnswer, "option_index" | "option_indices" | "custom_text"> } | null) => void;
   setPromptRefresh: (update: (key: number) => number) => void;
-  settings: { autoSendQueued: boolean };
+  /** `queueToAgent`: a plain Send to a working agent that queues a mid-turn Enter itself (agentQueuesEnter) is typed
+   *  into its own queue now, rather than held in Ovis's until the turn ends; only while `autoSendQueued` is on */
+  settings: { autoSendQueued: boolean; queueToAgent?: boolean };
   /** a message was typed into `pane` now */
   noteSent: (pane: string, text: string) => void;
   socketRef: MutableRefObject<HerdrSocket | null>;
@@ -134,6 +136,10 @@ export function useComposerSends(deps: ComposerSendsDeps) {
       const settled = composerDelivery(agent, agentStatus, cardWaits);
       const queued = settled === "queue" && agentStatus === "working" && inputAtRest?.() === true ? "immediate" : settled;
       const delivery: SubmitDelivery = hold ? "hold" : queued === "queue" && !settings.autoSendQueued ? "hold" : queued;
+      // The agent's own queue takes a plain Send only: never Alt+Enter's hold, Send now's steer (`now`), nor a send
+      // answering a refusal (Send anyway, Send it), which is checked against the box it was shown
+      const toAgentQueue = delivery === "queue" && settings.queueToAgent === true && !now && !sendAnyway && clearDraft === undefined
+        && agentStatus === "working" && agentQueuesEnter(agent);
       // Send anyway answered a box seen at once: an agent that started working since would queue it unchecked.
       // Send it too: queued, the draft's text could go again after the draft itself was sent in the terminal
       if ((sendAnyway || asDraft) && delivery !== "immediate") return t("Not sent: the agent started working since. Check the terminal, then send again.");
@@ -152,8 +158,18 @@ export function useComposerSends(deps: ComposerSendsDeps) {
         }
       }
       const selection = selected ? { expectedTarget, current } : undefined;
-      const result = submitComposerMessage(text, delivery, delivery === "immediate" ? clearDraft : undefined, sendAnyway, undefined, undefined, agentOnly, hold, command, selection);
-      return result === null ? false : result.then((answer) => {
+      const submit = (sent: SubmitDelivery) => submitComposerMessage(text, sent, sent === "immediate" ? clearDraft : undefined, sendAnyway, undefined, undefined, agentOnly, hold, command, selection);
+      // Claude's box holding a draft (typed in the terminal, or put back by Stop) refuses before anything is typed
+      // (freeClaudeBox): the message waits in Ovis's queue instead, never pasted onto that draft
+      type Settled = { answer: SubmitResult; sent: SubmitDelivery } | null;
+      const result: Promise<Settled> | null = toAgentQueue
+        ? submit("immediate")?.then((answer): Settled | Promise<Settled> => !answer.ok && answer.code === "input_draft" && (!selection || selection.current())
+          ? submit("queue")?.then((queuedAnswer): Settled => ({ answer: queuedAnswer, sent: "queue" })) ?? null
+          : { answer, sent: "immediate" }) ?? null
+        : submit(delivery)?.then((answer): Settled => ({ answer, sent: delivery })) ?? null;
+      return result === null ? false : result.then((settledSend) => {
+        if (settledSend === null) return false;
+        const { answer, sent } = settledSend;
         // Neither a dropped connection nor a cleared old draft proves this message was typed.
         // Without a receipt, leave the retryable composer text and report the uncertainty.
         if (!answer.ok) {
@@ -166,7 +182,7 @@ export function useComposerSends(deps: ComposerSendsDeps) {
         if (answer.unconfirmed && pane !== null) pendingMessages.keepUnconfirmed(paneStorageId(machineId, pane), text);
         // A queued follow-up was typed now only when its receipt says so: an ok with no `pending` also
         // answers a replayed id, or a row sent or discarded since
-        const typedNow = answer.pending === undefined && !answer.unconfirmed && !answer.replayed && (delivery === "immediate" || answer.typedNow === true);
+        const typedNow = answer.pending === undefined && !answer.unconfirmed && !answer.replayed && (sent === "immediate" || answer.typedNow === true);
         if (typedNow) {
           if (paneRef.current === pane && socketRef.current === socket && sessionRef.current === session) {
             setChatLocalSend((current) => ({ key: current.key + 1, navigationGeneration: navigation }));
@@ -178,7 +194,7 @@ export function useComposerSends(deps: ComposerSendsDeps) {
         return true;
       });
     },
-    [agent, agentStatus, codexTarget, claudeTarget, answering, answerPending, heldByOpenQueue, sendAnswer, submitComposerMessage, queueStore, machineId, settings.autoSendQueued, noteSent, inputAtRest, stillOpenNote],
+    [agent, agentStatus, codexTarget, claudeTarget, answering, answerPending, heldByOpenQueue, sendAnswer, submitComposerMessage, queueStore, machineId, settings.autoSendQueued, settings.queueToAgent, noteSent, inputAtRest, stillOpenNote],
   );
 
   const actOnPending = useCallback(async (id: string, action: "steer" | "discard" | "edit" | "dismiss"): Promise<void> => {

@@ -392,6 +392,15 @@ export function composerSendShown(state: { working: boolean; text: string }): bo
  * agent's own blocked: a message for it waits as one for a working agent does. An agent that reports blocked
  * itself takes no message either way: the server refuses it at once or queued alike.
  */
+/**
+ * Whether the agent takes a plain Enter typed while it works as a message for its next turn, kept in a queue of its own
+ * that runs whether or not a browser stays connected. Claude Code does ("Press up to edit queued messages"); Codex and
+ * others put a mid-turn Enter into the running turn, or read the keys as raw input, so they keep Ovis's queue.
+ */
+export function agentQueuesEnter(agent: string | null): boolean {
+  return agent === "claude";
+}
+
 export function composerDelivery(agent: string | null, status?: AgentStatus, cardWaits = false): "queue" | "immediate" {
   return agent !== null && (status === "working" || (cardWaits && status === "blocked")) ? "queue" : "immediate";
 }

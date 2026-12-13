@@ -171,6 +171,8 @@ export const SETTINGS_ZH: Record<string, string> = {
   "Add combination": "添加组合键",
   "Already added": "已添加",
   "Send queued messages automatically": "自动发送排队消息",
+  "Use native queueing when available": "可用时使用原生队列",
+  "Needs Send queued messages automatically.": "需要开启“自动发送排队消息”。",
   "Clipboard from a pane": "从窗格写入剪贴板",
   "Show pictures in the terminal": "在终端显示图片",
   "Keyboard only from the key bar": "仅从按键栏打开键盘",
