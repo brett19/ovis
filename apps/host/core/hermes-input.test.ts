@@ -61,8 +61,13 @@ it("refuses a composer that changed before the colored read", async () => {
   await expect(read(working("☤ ❯", "editing", "⠼"), colors, stripVTControlCharacters(colors))).rejects.toMatchObject({ code: "input_draft" });
 });
 
-it.each(["❯", "\n  second line", "first\n  ❯"])("refuses a compact draft containing %j", async (input) => {
+it.each(["❯", "\n  second line", "first\n  ❯", "\n  ───────────", "❯\n" + "─".repeat(49)])("refuses a compact draft containing %j", async (input) => {
   const draft = working("☤", input, "⠦");
+  await expect(read(draft, draft, draft)).rejects.toMatchObject({ code: "input_draft" });
+});
+
+it.each(["☤", "☤ ❯"])("keeps a divider and arrow in a multiline %s draft", async (prompt) => {
+  const draft = working(prompt, "first\n  ───────────\n  ❯", "⠦");
   await expect(read(draft, draft, draft)).rejects.toMatchObject({ code: "input_draft" });
 });
 
