@@ -101,6 +101,9 @@ export function createPendingTextDispatch({ options, lastTyped, queueHeld, cardW
           throw new HerdrError(TARGET_CHANGED.code, TARGET_CHANGED.message);
         }
       };
+      const recordRequest = () => {
+        if (!inputController.liveRequest(paneId, writer)) throw new HerdrError("pending_lease_lost", "The pane no longer accepts this write. Review the message before sending again.");
+      };
       // omp draws its input box, and herdr shows it at rest, before it takes an Enter: typed then, the message stays in
       // the box and never runs while its row says sent.
       let waitedForOmp = false, endsOmpStart = false;
@@ -162,6 +165,7 @@ export function createPendingTextDispatch({ options, lastTyped, queueHeld, cardW
           if (row.withdrawn?.()) stopped = new HerdrError("pending_discarded", "This message was discarded before it went; nothing was sent");
           else if (Date.now() - arrivedAt > (options.submitDeadlineMs ?? SUBMIT_DEADLINE_MS)) stopped = new HerdrError("submit_timeout", "The pending message waited too long; nothing was sent");
           if (stopped !== undefined) return false;
+          recordRequest();
           committing(false, false, pending.mark(paneId));
           wrote = true;
           return true;
@@ -218,6 +222,7 @@ export function createPendingTextDispatch({ options, lastTyped, queueHeld, cardW
             requireSelection();
             if (row.withdrawn?.() || Date.now() - arrivedAt > (options.submitDeadlineMs ?? SUBMIT_DEADLINE_MS))
               throw new HerdrError("submit_timeout", "The message expired before delivery");
+            recordRequest();
             committing(true, false, steerMark);
             wrote = true;
           });
@@ -227,8 +232,8 @@ export function createPendingTextDispatch({ options, lastTyped, queueHeld, cardW
             throw new HerdrError("submit_changed", "Immediate delivery was not confirmed. Check the terminal before sending again.");
           }
           if (reply === "changed") {
-            pending.holdPane(paneId, TARGET_CHANGED);
-            throw new HerdrError(TARGET_CHANGED.code, TARGET_CHANGED.message);
+            pending.holdQueued(paneId, TARGET_CHANGED);
+            return { ok: false, ...TARGET_CHANGED };
           }
           // No steer went. Start the terminal path from its first guard, without trying the RPC again.
           return await dispatchPendingText(owner, paneId, text, lease, identity, automatic, arrivedAt, committing,

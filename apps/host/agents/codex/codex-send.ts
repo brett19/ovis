@@ -13,14 +13,19 @@ export function codexSelectionCurrent(pane: Pick<HerdrPane, "agent_session" | "p
   return current !== null && current.threadId === session.value && current.selection === session.selection;
 }
 
-async function shownThread(pane: HerdrPane): Promise<string | null> {
-  const threadId = servedStatus(pane.pane_id)?.threadId;
-  if (threadId === undefined || codexDisagrees(pane, threadId)) return null;
-  const now = await paneGet(pane.pane_id);
-  if (pane.agent_session?.source === OVIS_CODEX_SOURCE && !samePaneSession(pane, now)) {
-    throw new HerdrError("pending_target_changed", "The pane changed. Check the agent session before sending.");
+const targetChanged = () => new HerdrError("pending_target_changed", "The pane changed. Check the agent session before sending.");
+
+async function shownThread(pane: HerdrPane, forUse?: "message"): Promise<string | null> {
+  const threadId = servedStatus(pane.pane_id, forUse)?.threadId;
+  if (threadId === undefined || codexDisagrees(pane, threadId)) {
+    if (forUse === "message" && !codexSelectionCurrent(pane)) throw targetChanged();
+    return null;
   }
-  return now.agent === "codex" && !codexDisagrees(now, threadId) ? threadId : null;
+  const now = await paneGet(pane.pane_id);
+  if (pane.agent_session?.source === OVIS_CODEX_SOURCE && !samePaneSession(pane, now)) throw targetChanged();
+  if (now.agent === "codex" && !codexDisagrees(now, threadId)) return threadId;
+  if (forUse === "message") throw targetChanged();
+  return null;
 }
 
 export const codexCommands = {
@@ -55,16 +60,16 @@ export const codexTakesAsData = (text: string, sent: string): boolean =>
 
 /**
  * A plain chat message for a Codex on the server Ovis started for it, as a new turn of the thread the pane shows
- * (Connection.startTurn) rather than typed. Null when nothing reached Codex and its server names no turn in the way
- * (no such thread, a question waiting, another thread loaded): the caller types it. Throws when it went without an
- * answer, so it is not typed again. `clientId` comes back on the thread's user message.
+ * (Connection.startTurn). Null allows typing when no thread was bound or the same thread takes no turn now.
+ * A lost binding or an unconfirmed write must never fall back to the terminal.
  */
 export async function sendCodexTextAsData(pane: HerdrPane, text: string, mayWrite: () => boolean, clientId: string = crypto.randomUUID()): Promise<TextSent | null> {
-  const threadId = await shownThread(pane);
+  const threadId = await shownThread(pane, "message");
   if (threadId === null) return null;
   const at = Date.now();
   const answer = await servedTurn(pane.pane_id, threadId, text, clientId, mayWrite);
   if (answer === "unsent") return null;
+  if (answer === "changed") throw targetChanged();
   if (answer === "unknown") throw new HerdrError("submit_changed", "The message went to Codex's server, which did not confirm it. Check the terminal before sending again.");
   return answer.turn === "started" ? { turn: "started", at, over: answer.over } : { turn: "running", over: answer.over };
 }
