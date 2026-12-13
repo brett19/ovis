@@ -65,7 +65,7 @@ async function fixture() {
   const resolve = pi.piTranscriptPath;
   const f = { a, b, path, bus, select, pane, snapshot, leaf: () => branch.at(-1)?.id, missing: () => { missing = true; },
     add: (entry: { id: string }) => branch.push(entry), after: async () => {}, checked: false };
-  spyOn(pi, "piTranscriptPath").mockImplementation(async (id, dir, opts) => {
+  const lookup = spyOn(pi, "piTranscriptPath").mockImplementation(async (id, dir, opts) => {
     const found = await resolve(id, dir, {
       ...opts, agent: pane, processes, environOf: () => [`PI_CODING_AGENT_DIR=${root}`],
       processesAfter: async () => { await f.after(); return processes; },
@@ -73,7 +73,7 @@ async function fixture() {
     if (opts?.confirmExtensionSession && pane.agent_status === "idle") f.checked = true;
     return found;
   });
-  return f;
+  return Object.assign(f, { lookup });
 }
 
 unix.each(["paste", "Enter", "ABA", "active receipt", "abandoned receipt", "early switch", "during paste",
@@ -150,19 +150,20 @@ unix.each(["paste", "Enter", "ABA", "active receipt", "abandoned receipt", "earl
         if (mode === "sibling last") appendFileSync(f.path, line(message("other", "B", "assistant")));
       },
     }));
+    const submit = () => delivery.pendingFrames.submit(owner, { type: "submit", id: 1, pane_id: "p", text: "FOLLOWUP",
+      payload: "FOLLOWUP", delivery: immediate ? "immediate" : "queue" });
     if (mode.includes("admission") || mode.endsWith("cold")) {
       const gate = Promise.withResolvers<void>();
       tail = gate.promise;
-      const pending = delivery.pendingFrames.submit(owner, { type: "submit", id: 1, pane_id: "p", text: "FOLLOWUP",
-        payload: "FOLLOWUP", delivery: immediate ? "immediate" : "queue" });
-      // A socket round-trip lets the pre-lane selection settle while the serialized writer is blocked.
-      await pi.piTranscriptPath("p", undefined, { confirmExtensionSession: true });
+      const pending = submit();
+      // Finish the actual submission lookup while the serialized writer is blocked.
+      expect(f.lookup).toHaveBeenCalled();
+      await f.lookup.mock.results[0]?.value;
       await navigate();
       gate.resolve();
       await pending;
     } else {
-      await delivery.pendingFrames.submit(owner, { type: "submit", id: 1, pane_id: "p", text: "FOLLOWUP",
-        payload: "FOLLOWUP", delivery: immediate ? "immediate" : "queue" });
+      await submit();
       if (!immediate) expect(delivery.pending.list(owner, "p")[0]?.state).toBe("queued");
     }
     if (mode === "early switch") await f.select(f.b);
