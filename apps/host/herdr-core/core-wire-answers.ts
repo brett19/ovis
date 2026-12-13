@@ -30,6 +30,9 @@ const NON_INTERACTIVE_CODEX = new Set(["agents", "exec", "e", "review", "login",
   "completion", "update", "doctor", "sandbox", "debug", "queue", "archive", "delete", "migrate-rollouts", "migrate-nfs-db", "unarchive",
   "exec-server", "features", "help", "-h", "--help", "-V", "--version", "mcp-server", "apply", "a", "cloud", "proto", "responses-api-proxy", "stdio-to-uds", "generate-ts"]);
 
+const CODEX_VALUE_FLAGS = new Set(["-c", "--config", "--enable", "--disable", "--env", "-i", "--image", "-m", "--model",
+  "--local-provider", "-p", "--profile", "-s", "--sandbox", "-C", "--cd", "--add-dir", "-a", "--ask-for-approval", "--remote-auth-token-env"]);
+
 export function createAnswers(hc: HcConnection, firstTurn: FirstTurn, forgetTurns: (live: ReadonlySet<string>) => void, options: AdapterOptions, layoutChanged: () => void, places: PanePlaces, sessionOf?: SessionOf): (request: Request) => Promise<Reply> {
   const platform = options.platform ?? process.platform;
   const processTable = options.processTable ?? windowsProcessTable;
@@ -45,8 +48,10 @@ export function createAnswers(hc: HcConnection, firstTurn: FirstTurn, forgetTurn
     if (foreground.pid === t.pid) {
       const [program = "", ...args] = foreground.argv;
       if (!/^codex(?:-(?:x86_64|aarch64)-[a-z0-9_-]+)?$/.test(basename(program))) return t;
-      for (const arg of args) {
+      for (let i = 0; i < args.length; i++) {
+        const arg = args[i]!;
         if (arg === "--") break;
+        if (CODEX_VALUE_FLAGS.has(arg)) { i++; continue; }
         if (arg === "--remote" || arg.startsWith("--remote=") || NON_INTERACTIVE_CODEX.has(arg)) return t;
       }
     }
@@ -255,8 +260,11 @@ export function createAnswers(hc: HcConnection, firstTurn: FirstTurn, forgetTurn
         onData: () => {},
         onClose: (reason) => { ended = true; if (reason?.["reason"] === "connection_lost") lineLost = true; },
       }, undefined, beforeWrite);
-      if (ended) throw new HcError("closed", `hc ended the attach of ${paneId} before it took any typing`);
       try {
+        // Opening the attach can outlast a card's asynchronous confirmation. Admission repeats it
+        // while the original lease stays held. Only the byte handoff records a write.
+        if (automatic && beforeWrite && !ended) (await hand.admit()).leave();
+        if (ended) throw new HcError("closed", `hc ended the attach of ${paneId} before it took any typing`);
         beforeWrite?.();
         // resized since it was looked up: type at the size it has now
         const now = result.terminal;

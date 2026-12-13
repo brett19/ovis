@@ -37,7 +37,8 @@ import { recordFor, recordRequest, withAgentRecord } from "./record-cards.ts";
 import { SUGGESTION_READ_MS, claudeHeldIsGrey, claudeInputBoxContent, viewportShowsLive } from "../agents/claude/claude-input.ts";
 import { OMO_FORM_RE, omoAskOf, omoAsksFor } from "../agents/omo/omo-questions.ts";
 import type { AnswerClock } from "./answer-time.ts";
-import { codexQueuedPrompt, queuedQuestionCount } from "../agents/codex/codex-queue.ts";
+import { codexQueuedPrompt, queuedQuestionCount, queueSources } from "../agents/codex/codex-queue.ts";
+import { rolloutHeader } from "../agents/codex/codex-rollout-paths.ts";
 import { codexSelectionCurrent } from "../agents/codex/codex-send.ts";
 import { OpenCodePromptState } from "../agents/opencode/opencode-prompt.ts";
 import { approvalHub, chatSent, heldCandidate, heldCandidates } from "./command-sends.ts";
@@ -232,12 +233,24 @@ async function withOmpMarkdown(paneId: string, cwd: string, prompt: InteractiveP
   return { prompt: markdown ? ompMarkdownPrompt(bound, open) : bound, unverified: unverified ?? called.unverified, rebind };
 }
 
-const queueSources = new WeakMap<ParsedPrompt, { path: string; cwd: string; home: string | undefined; selected: boolean }>();
-
 async function queuePath(paneId: string, cwd: string, codexHome?: string): Promise<string | null> {
   const store = await paneCodexHomePlaced(paneId, codexHome);
   if (!store.placed) return null;
   return (await codexTranscriptPath(paneId, cwd, store.home, undefined, false, !codexHome))?.path ?? null;
+}
+
+/** Confirm the original call again after opening the menu, and at the last write boundary of each key or paste. */
+export async function queuedQuestionCurrent(paneId: string, queued: ParsedPrompt, started: boolean): Promise<boolean> {
+  const source = queueSources.get(queued);
+  if (!source) return false;
+  try {
+    if (await queuePath(paneId, source.cwd, source.home) !== source.path) return false;
+    const unanswered = await unansweredCodexQuestions(source.path);
+    // A skip leaves no record. Until the first input lands, a new call can have replaced the guessed front.
+    // Once navigating a confirmed question, more questions can arrive behind it.
+    if (!started && unanswered.at(-1)?.key !== source.latest) return false;
+    return rolloutHeader(source.path)?.id === source.thread && unanswered.some(question => question.key === source.key);
+  } catch { return false; }
 }
 
 export async function readKnownPrompt(
@@ -648,9 +661,10 @@ export async function readKnownPrompt(
     const front = queueFronts.get(paneId);
     if (front && front.rollout !== rollout.path) queueFronts.delete(paneId);
     if (!rollout.path) return { prompt: null, screen };
-    const queued = codexQueuedPrompt(screen, await unansweredCodexQuestions(rollout.path), front?.rollout === rollout.path ? front : null);
-    const parsed = queued && parsedByPublicPrompt.get(queued);
-    if (parsed) queueSources.set(parsed, { path: rollout.path, cwd: pane.cwd, home: codexHome, selected: !!selection });
+    const thread = rolloutHeader(rollout.path)?.id;
+    if (typeof thread !== "string" || !thread) return { prompt: null, screen };
+    const queued = codexQueuedPrompt(screen, await unansweredCodexQuestions(rollout.path), front?.rollout === rollout.path ? front : null,
+      { path: rollout.path, thread, cwd: pane.cwd, home: codexHome });
     return { prompt: queued, screen };
   } catch {
     return { prompt: null, screen };
@@ -663,7 +677,7 @@ export async function readKnownPrompt(
  * id of the one just answered, which can still be on screen for a moment). alt+↓ elsewhere,
  * on the main prompt or an approval, changes nothing (checked on Codex 0.156.1).
  */
-export async function closeQueue(paneId: string, answered: string, current: () => boolean): Promise<void> {
+export async function closeQueue(paneId: string, answered: string, current: () => boolean, confirm?: () => Promise<boolean>): Promise<void> {
   const since = Date.now();
   // its looks and its key under one admission at the pane's write gate (apps/host/terminal/input-ledger.ts)
   await admitted(paneId, ovisWriter("card"), () => undefined, async () => {
@@ -676,7 +690,9 @@ export async function closeQueue(paneId: string, answered: string, current: () =
         // the question just answered, a moment ago; still there after 600ms, it is its twin
         // (Codex takes the Enter at once, and questions may repeat a title and options)
         if (shown.id === answered && Date.now() - since < 600) continue;
-        await inputController.sendKeys(ovisWriter("card"), paneId, [KEY.closeQueue], { guard: current });
+        await inputController.sendKeys(ovisWriter("card"), paneId, [KEY.closeQueue], { guard: current, confirm }).catch((error: unknown) => {
+          if (!confirm || !(error instanceof HerdrError) || error.code !== "cancelled") throw error;
+        });
         return;
       }
       if (queuedQuestionCount(screen) > 0 || shown === null) return;
@@ -690,24 +706,22 @@ export async function closeQueue(paneId: string, answered: string, current: () =
  * so the chat's next read shows the question actually waiting (a skip can leave the rollout's
  * guess behind), and the queue is closed again.
  */
-export async function openQueuedQuestion(paneId: string, queued: ParsedPrompt, current: () => boolean, opens: (open: boolean) => void): Promise<InteractivePrompt | null> {
+export async function openQueuedQuestion(paneId: string, queued: ParsedPrompt, current: () => boolean, confirm: () => Promise<boolean>, opens: (open: boolean) => void): Promise<InteractivePrompt | null> {
   // the look that lets the queue open, and what follows, under one admission at the pane's write gate
   return await admitted(paneId, ovisWriter("card"), async () => queuedQuestionCount(await liveScreen(paneId)) === 0 || !current() ? null : undefined, async () => {
   // told before the key goes: it may be pressed and its reply still be lost
   opens(true);
-  await inputController.sendKeys(ovisWriter("card"), paneId, [KEY.openQueue], { guard: current });
+  await inputController.sendKeys(ovisWriter("card"), paneId, [KEY.openQueue], { guard: current, confirm });
+  let correction: ParsedPrompt | undefined;
   for (let attempt = 0; attempt < 20; attempt += 1) {
     await Bun.sleep(100);
     const opened = parsePrompt("codex", await liveScreen(paneId));
     if (!current()) return null;
     if (opened?.responder !== "codex-async-question") continue;
+    if (opened.title !== queued.title || !await confirm() || !current()) { opens(false); return null; }
     if (sameText(opened.question, queued.question) && opened.options.length === queued.options.length
       && opened.options.every((option, index) => sameText(option.label, queued.options[index]!.label))) return publicPrompt(opened);
-    const source = queueSources.get(queued);
-    if (source && (source.selected || await queuePath(paneId, source.cwd, source.home).catch(() => null) === source.path) && current()) {
-      queueFronts.set(paneId, { question: opened.question, options: opened.options.map((option) => option.label), rollout: source.path });
-    }
-    if (queueFronts.size > 64) queueFronts.delete(queueFronts.keys().next().value!);
+    correction = opened;
     break;
   }
   // not the card's question (a skip can leave the rollout's guess behind), or nothing opened:
@@ -715,14 +729,20 @@ export async function openQueuedQuestion(paneId: string, queued: ParsedPrompt, c
   // close of this request's opening, told before it is tried: if its reply is lost, nobody
   // closes a second time what another client may have opened since
   opens(false);
-  await closeOpenQuestion(paneId, current);
+  await closeOpenQuestion(paneId, current, confirm);
+  // The open menu can cover the answer that identifies this conversation.
+  const source = queueSources.get(queued);
+  if (correction && source && await confirm() && current()) {
+    queueFronts.set(paneId, { question: correction.question, options: correction.options.map(option => option.label), rollout: source.path });
+    if (queueFronts.size > 64) queueFronts.delete(queueFronts.keys().next().value!);
+  }
   return null;
   });
 }
 
-export async function closeOpenQuestion(paneId: string, current: () => boolean): Promise<void> {
+export async function closeOpenQuestion(paneId: string, current: () => boolean, confirm?: () => Promise<boolean>): Promise<void> {
   await admitted(paneId, ovisWriter("card"), async () => parsePrompt("codex", await liveScreen(paneId))?.responder === "codex-async-question" ? undefined : null,
-    () => inputController.sendKeys(ovisWriter("card"), paneId, [KEY.closeQueue], { guard: current }));
+    () => inputController.sendKeys(ovisWriter("card"), paneId, [KEY.closeQueue], { guard: current, confirm }));
 }
 
 export const SETTLE_MS = 1_500;
