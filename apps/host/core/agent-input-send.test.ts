@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { HerdrError } from "../herdr/client.ts";
+import { sessionBinding } from "../../../packages/protocol/live-session.ts";
 import { createSubmitText } from "./composer.ts";
 
 const FIXTURES = join(import.meta.dir, "../../web/src/lib/fixtures-input-rows");
@@ -12,7 +13,7 @@ const recorded = (path: string): string => readFileSync(join(FIXTURES, path), "u
 let root: string;
 let listener: ReturnType<typeof Bun.listen>;
 let socketBefore: string | undefined;
-let pane: { agent: string; argv: string[]; status?: string };
+let pane: { agent: string; argv: string[]; status?: string; session?: { agent: string; source: string; kind: string; value: string } };
 let screens: { visible: string; live?: string };
 let next: typeof screens | undefined;
 let reads: number;
@@ -38,7 +39,7 @@ beforeEach(() => {
         calls.push({ method: request.method, params: request.params ?? {} });
         const result = request.method === "pane.get" ? { pane: {
           pane_id: "w:p1", workspace_id: "w", tab_id: "w:t1", terminal_id: "t1", cwd: root, focused: false, revision: 0,
-          agent: pane.agent, agent_status: pane.status ?? "idle",
+          agent: pane.agent, agent_status: pane.status ?? "idle", agent_session: pane.session,
         } }
           : request.method === "pane.process_info" ? { process_info: { foreground_processes: [{ pid: 2147483646, argv: pane.argv, cwd: root }] } }
           : request.method === "pane.read" ? { read: { text: shownBy(request.params?.["source"]) } }
@@ -63,12 +64,29 @@ function shownBy(source: unknown): string {
   return source === "visible" ? shown.visible : shown.live ?? stripVTControlCharacters(shown.visible);
 }
 
-const submit = () => createSubmitText({
+const submit = (target?: string, currentLifetime?: () => string) => createSubmitText({
+  ...(currentLifetime && { currentLifetime }),
   options: { submitDelayMs: 0 }, lastTyped: new Map(), attachments: new Map(), terminalAttach: async () => false,
   SUBMIT_DEADLINE_MS: 20_000, TYPED_SETTLE_MS: 0, DRAFT_CLEAR_WAIT_MS: 0, DRAFT_CLEAR_POLL_MS: 0, SUBMIT_DELAY_MS: 0,
-})("w:p1", "hello", "hello", Date.now());
+})("w:p1", "hello", "hello", Date.now(), false, undefined, { agentOnly: target !== undefined, expectedTarget: target });
 
 const prompted = (): boolean => calls.some((call) => call.method === "agent.prompt");
+
+it("only sends a selected pane message while its runtime and terminal still match", async () => {
+  const session = { agent: "pi", source: "herdr:pi", kind: "id", value: "active" };
+  pane = { agent: "pi", argv: ["pi"], session };
+  screens.visible = recorded("pi/draft-empty-119.ansi");
+  const selected = { pane_id: "w:p1", terminal_id: "t1", agent: "pi", agent_session: session };
+  const target = sessionBinding(selected, "first")!;
+  const changed = { code: "pending_target_changed" };
+  await expect(submit(target, () => "replacement")).rejects.toMatchObject(changed);
+  await expect(submit(sessionBinding({ ...selected, terminal_id: "reused" }, "first")!, () => "first")).rejects.toMatchObject(changed);
+  await expect(submit(target, () => reads === 0 ? "first" : "replacement")).rejects.toMatchObject(changed);
+  expect(prompted()).toBe(false);
+  expect(reads).toBeGreaterThan(0);
+  await submit(target, () => "first");
+  expect(calls.filter(call => call.method === "agent.prompt")).toHaveLength(1);
+});
 
 async function refused(): Promise<HerdrError> {
   const error = await submit().catch((caught: unknown) => caught);

@@ -2,6 +2,7 @@ import { ACCOUNT_OPENS_ALL_CAPABILITY } from "../../../../packages/protocol/acco
 import type { ServerFeature, ServerMessage } from "../../../../packages/protocol/protocol.ts";
 import { opensZstdStream, zstdStream } from "../../../../packages/protocol/terminal-zstd.ts";
 import { parseWriteStamp } from "../../../../packages/protocol/input-ledger.ts";
+import { inputReady, submitReceipts } from "../../../../packages/protocol/submit.ts";
 import { snapshotTimeoutMs } from "./snapshot.ts";
 import type { WebSocketLike } from "./transport.ts";
 import { confirmInput, fenceInput } from "./wsInput.ts";
@@ -206,8 +207,8 @@ const STEPS: readonly Step[] = [
     if (stamp) conn.paneWrites.set(message.pane_id, stamp); else conn.paneWrites.delete(message.pane_id);
   }),
   on(["input-ready", "pty-data"], (message, conn) => {
-    if ((message.type === "input-ready" && message.ready !== false) || (message.type === "pty-data" && conn.featuresKnown && !conn.features.has("input-ready"))) {
-      if (conn.attached.has(message.pane_id)) conn.inputReady.add(message.pane_id);
+    if (conn.attached.has(message.pane_id) && inputReady(message, conn.featuresKnown ? conn.features : undefined)) {
+      conn.inputReady.add(message.pane_id);
     }
   }),
   on(["input-ready", "pty-exit", "error"], (message, conn) => {
@@ -216,19 +217,19 @@ const STEPS: readonly Step[] = [
   every((message, conn, ports, frame) => {
     if (frame.readyPane !== null && (message.type === "input-ready" || frame.wasReady !== conn.inputReady.has(frame.readyPane))) ports.changeLease(frame.readyPane);
   }),
-  on(["submit-result"], (message, conn, ports) => {
-    if (!matchesRequest(conn, message.id, "submit", message.pane_id)) return;
-    resolveRequest(conn, ports, message.id, message.ok ? { ok: true, ...(message.pending ? { pending: message.pending } : {}), ...(message.replayed === true ? { replayed: true as const } : {}), ...(message.typed_now === true ? { typedNow: true as const } : {}), ...(typeof message.sending_at === "string" ? { sendingAt: message.sending_at } : {}) }
-      : { ok: false, code: message.code ?? "submit_failed", message: message.message ?? "the pane did not take the message", ...(message.draft ? { draft: message.draft } : {}),
-        ...(!message.draft && typeof message.box === "string" ? { box: message.box } : {}) });
-  }),
-  on(["pending-messages"], (message, conn, ports) => {
-    // The owner-only live queue is also an acceptance receipt if its submit ACK
-    // was lost. A reconnect's empty list never implies that an old item was sent.
-    for (const pending of message.messages) {
-      const request = conn.requests.get(pending.request_id);
-      if (request?.type !== "submit" || !request.queued || request.paneId !== message.pane_id) continue;
-      resolveRequest(conn, ports, pending.request_id, { ok: true, pending });
+  on(["submit-result", "pending-messages"], (frame, conn, ports) => {
+    for (const message of submitReceipts(frame, (id) => conn.requests.get(id))) {
+      resolveRequest(conn, ports, message.id, message.ok ? {
+        ok: true,
+        ...(message.pending ? { pending: message.pending } : {}),
+        ...(message.replayed === true ? { replayed: true as const } : {}),
+        ...(message.typed_now === true ? { typedNow: true as const } : {}),
+        ...(typeof message.sending_at === "string" ? { sendingAt: message.sending_at } : {}),
+      } : {
+        ok: false, code: message.code ?? "submit_failed", message: message.message ?? "the pane did not take the message",
+        ...(message.draft ? { draft: message.draft } : {}),
+        ...(!message.draft && typeof message.box === "string" ? { box: message.box } : {}),
+      });
     }
   }),
   on(["pending-result"], (message, conn, ports) => {

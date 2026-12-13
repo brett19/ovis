@@ -1,3 +1,4 @@
+import { agentSessionKey, sessionBinding } from "../../../packages/protocol/live-session.ts";
 import { withoutTrailingBreaks } from "../../../packages/protocol/launch-rules.ts";
 import { stripVTControlCharacters } from "node:util";
 import type { HerdrPane } from "../../../packages/protocol/protocol.ts";
@@ -6,6 +7,7 @@ import { AGENT_INPUT_DRAFT_MESSAGE, CLAUDE_FOLDED_DRAFT_MESSAGE, FALLBACK_ENTER_
 import { HerdrError, paneGet, paneProcessInfo, paneRead, paneScrollInfo, type ProcessInfo, faultOf, type HerdrFailureView } from "../herdr/client.ts";
 import { admitted, liveRequest, ovisWriter, promptAgent, sendKeys, sendText, type Writer } from "../terminal/input-ledger.ts";
 import { mirrorInput } from "../terminal/mirror-input.ts";
+import { agentDriver } from "../agents/agent-driver.ts";
 import { resolveAgent, typingRoots } from "../agents/common/pane-context.ts";
 import { paneAgentOf } from "../panes/pane-agent.ts";
 import { claudeProcesses } from "../panes/transcript-claude.ts";
@@ -95,7 +97,7 @@ export const refusedFirstWrite = (error: unknown): boolean => error instanceof H
   && (error.code === "agent_not_found" || submitNotTyped(error.code));
 
 export const modelSwitchText = (agent: string | null, text: string): string =>
-  agent === "omp" && text.trim() === "/model" ? "/switch" : text;
+  agentDriver(agent).rewriteCommand?.(text) ?? text;
 
 /**
  * Claude Code reads `\` + Enter as a new line, so the Enter after a message whose last character is a
@@ -106,7 +108,7 @@ export const modelSwitchText = (agent: string | null, text: string): string =>
  * A chat or queued message gets it; the terminal's input line types `\` + Enter as the keyboard does.
  */
 export const closeBackslash = (agent: string | null, text: string): string =>
-  agent === "claude" || agent === "pi" ? text.replace(/\\(\u001b\[201~)?$/, "\\ $1") : text;
+  agentDriver(agent).backslashContinuesLine ? text.replace(/\\(\u001b\[201~)?$/, "\\ $1") : text;
 
 /** How long after its process starts an omp that has not reported is waited for: from cold it takes up to about 20 s. */
 export const OMP_STARTUP_MS = 30_000;
@@ -198,7 +200,7 @@ async function paneRootsAs(pane: HerdrPane | undefined, kind: string): Promise<A
 
 export const pendingIdentity = (pane: HerdrPane): PendingIdentity => ({
   agent: resolveAgent(pane).agent, terminalId: pane.terminal_id,
-  session: pane.agent_session ? `${pane.agent_session.kind}:${pane.agent_session.source}:${pane.agent_session.value}` : null,
+  session: agentSessionKey(pane.agent_session),
 });
 
 export const pendingText = (text: string): string => {
@@ -462,7 +464,19 @@ function maskedPromptAtAnyWidth(screen: string): boolean {
   return [Infinity, ...(above > 0 ? [above, above + 1] : [])].some((columns) => secretPrompt(screen, columns) !== null);
 }
 
-export function createSubmitText({ options, lastTyped, attachments, terminalAttach, SUBMIT_DEADLINE_MS, TYPED_SETTLE_MS, DRAFT_CLEAR_WAIT_MS, DRAFT_CLEAR_POLL_MS, SUBMIT_DELAY_MS }: {
+interface Submission {
+  clearDraft?: string | undefined;
+  confirmation?: { draft: string | null; identity: PendingIdentity; box?: string | null } | undefined;
+  sendAnyway?: boolean;
+  agentOnly?: boolean;
+  sendNow?: boolean;
+  afterWriteFailure?: (() => void) | undefined;
+  writer?: Writer;
+  expectedTarget?: string | undefined;
+}
+
+export function createSubmitText({ currentLifetime, options, lastTyped, attachments, terminalAttach, SUBMIT_DEADLINE_MS, TYPED_SETTLE_MS, DRAFT_CLEAR_WAIT_MS, DRAFT_CLEAR_POLL_MS, SUBMIT_DELAY_MS }: {
+  currentLifetime?: () => string | undefined;
   options: { submitDeadlineMs?: number; submitDelayMs?: number; ompReportPollMs?: number; ompStartupMs?: number; openCodeStateDir?: string };
   lastTyped: Map<string, number>;
   attachments: ReadonlyMap<string, { cols: number }>;
@@ -501,10 +515,17 @@ export function createSubmitText({ options, lastTyped, attachments, terminalAtta
    * the box still shows what they saw or reads empty. Never typed instead of agent.prompt.
    * Answers with the end of the turn the message became, where a Codex's own server took it as one (ServedTurn).
    */
-  async function submitText(paneId: string, text: string, payload: string, arrivedAt: number, fromTerminal = false, authorize: () => void = () => {},
-    clearDraft?: string, confirmation?: { draft: string | null; identity: PendingIdentity; box?: string | null }, sendAnyway = false, agentOnly = false,
-    sendNow = false, afterWriteFailure?: () => void, writer: Writer = ovisWriter("composer")): Promise<{ readonly over: Promise<boolean> } | void> {
+  async function submitText(paneId: string, text: string, payload: string, arrivedAt: number,
+    fromTerminal = false, authorize: () => void = () => {}, submission: Submission = {},
+  ): Promise<{ readonly over: Promise<boolean> } | void> {
+    const { clearDraft, confirmation, sendAnyway = false, agentOnly = false, sendNow = false,
+      afterWriteFailure, writer = ovisWriter("composer"), expectedTarget } = submission;
     ({ text, payload } = submitFraming(text, payload, fromTerminal));
+    const requireTarget = (pane: HerdrPane | undefined) => {
+      if (expectedTarget !== undefined && (!pane || sessionBinding(pane, currentLifetime?.()) !== expectedTarget)) {
+        throw new HerdrError("pending_target_changed", "The pane changed. Check the agent session before sending.");
+      }
+    };
     let clearedDraft = false;
     let writeStarted = false;
     let sentText = text;
@@ -582,6 +603,7 @@ export function createSubmitText({ options, lastTyped, attachments, terminalAtta
           throw error;
         });
         inTime();
+        requireTarget(pane);
         const identity = pane ? pendingIdentity(pane) : null;
         const sameClaude = (current: PendingIdentity | null): boolean => current?.agent === "claude"
           && confirmation !== undefined && confirmation.draft === clearDraft
@@ -615,7 +637,7 @@ export function createSubmitText({ options, lastTyped, attachments, terminalAtta
         if (claude && !sendAnyway) {
           if (clearDraft === undefined) {
             try {
-              await freeClaudeBox(writer, paneId, pane?.agent_status === "working", authorize, arrivedAt + (options.submitDeadlineMs ?? SUBMIT_DEADLINE_MS));
+              await freeClaudeBox(writer, paneId, pane?.agent_status === "working", authorize, arrivedAt + (options.submitDeadlineMs ?? SUBMIT_DEADLINE_MS), expectedTarget !== undefined);
             } catch (error) {
               if (error instanceof InputDraftError) throw new InputDraftError(error.draft, identity ?? undefined, error.box, error.message);
               throw error;
@@ -733,6 +755,7 @@ export function createSubmitText({ options, lastTyped, attachments, terminalAtta
             bindCommandProcess(paneId, sending, seen, sendingTo);
             return true;
           };
+          if (expectedTarget !== undefined) requireTarget(await paneGet(paneId));
           const viaData = await sendCommandAsData(pane, route, mayWrite, options.openCodeStateDir);
           if (viaData) {
             sending.path = "live";
@@ -812,6 +835,7 @@ export function createSubmitText({ options, lastTyped, attachments, terminalAtta
         // is typed in its own box, and none of its own screens takes it. Into a turn that thread runs, a message sent at
         // once is typed as before: it is the user's own send
         if (pane && agent === "codex" && !command && clearDraft === undefined && !sendAnyway && codexTakesAsData(text, sent)) {
+          if (expectedTarget !== undefined) requireTarget(await paneGet(paneId));
           const viaData = await sendCodexTextAsData(pane, text, () => {
             try { inTime(); } catch (error) { refused = error; return false; }
             return mayType() && liveRequest(paneId, writer);
@@ -850,6 +874,7 @@ export function createSubmitText({ options, lastTyped, attachments, terminalAtta
         const watch = pane ? startOpenCodeWatch(pane, command, options.openCodeStateDir) : null;
         try {
           inTime();
+          if (expectedTarget !== undefined) { requireTarget(await paneGet(paneId)); inTime(); }
           const sentAt = Date.now();
           const delivery = promptAgent(writer, paneId, closeMention(sent), mayType).catch(firstWriteFailure);
           bindCommandProcess(paneId, command, seen, pane);
