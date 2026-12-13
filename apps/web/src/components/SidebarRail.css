@@ -1,0 +1,120 @@
+.sidebar-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-1);
+  width: var(--sidebar-rail-w);
+  flex: 0 0 var(--sidebar-rail-w);
+  min-height: 0;
+  padding: var(--space-2) 0;
+  background: var(--bg-nav);
+  border-right: var(--hairline) solid var(--divider);
+}
+
+.sidebar-rail-group,
+.sidebar-rail-footer {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-1);
+  flex: 0 0 auto;
+}
+
+.sidebar-rail-divider {
+  width: var(--space-5);
+  height: var(--hairline);
+  margin: var(--space-1) 0;
+  background: var(--border);
+  flex: 0 0 auto;
+}
+
+.sidebar-rail-list {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-1);
+  width: 100%;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.sidebar-rail-list::-webkit-scrollbar {
+  display: none;
+}
+
+.sidebar-rail-item {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: var(--control-h);
+  height: var(--control-h);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+
+.sidebar-rail-item svg {
+  width: var(--icon-size-md);
+  height: var(--icon-size-md);
+}
+
+.sidebar-rail-item .agent-mark {
+  display: inline-flex;
+}
+
+.sidebar-rail-item[aria-current="true"] {
+  background: var(--bg-hover);
+  color: var(--text-strong);
+}
+
+.sidebar-rail-item:focus-visible {
+  outline: var(--ring);
+  outline-offset: var(--ring-inset-offset);
+}
+
+@media (hover: hover) {
+  .sidebar-rail-item:hover:not(:disabled) {
+    background: var(--bg-hover);
+    color: var(--text-strong);
+  }
+}
+
+.sidebar-rail-item:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.sidebar-rail-dot {
+  position: absolute;
+  right: var(--space-1);
+  bottom: var(--space-1);
+  width: var(--dot-size-sm);
+  height: var(--dot-size-sm);
+  border-radius: var(--radius-pill);
+  box-shadow: 0 0 0 calc(var(--hairline) * 1.5) var(--bg-nav);
+}
+
+.sidebar-rail-dot[data-status="working"] {
+  background: var(--status-working);
+}
+
+.sidebar-rail-dot[data-status="blocked"] {
+  background: var(--status-blocked);
+}
+
+.sidebar-rail-dot[data-status="done"] {
+  background: var(--status-done);
+}
+
+@media (max-width: 768px) {
+  .sidebar-rail {
+    display: none;
+  }
+}
