@@ -10,3 +10,7 @@ The second request stayed open for two redraws. In both states the draft is a
 bracketed paste of three lines ending in a divider and a bare ☤.
 The extra classic 49-column capture uses Ctrl+V with an isolated clipboard stub
 that supplies a one-pixel PNG. Hermes draws the attachment above the input.
+
+The separate `modern-49-clipped.ansi` capture keeps the 10 rows of the complete
+input frame. In a fresh session, Alt+Enter separated nine lines. Hermes scrolled
+the first line and its prompt off the eight-row editor. The final arrow is typed text.

@@ -1,4 +1,5 @@
 import { afterEach, expect, it, mock, spyOn } from "bun:test";
+import { readFileSync } from "node:fs";
 import { stripVTControlCharacters } from "node:util";
 import classic49 from "../fixtures/hermes-input/classic-49.json";
 import classic100 from "../fixtures/hermes-input/classic-100.json";
@@ -79,6 +80,17 @@ for (const [width, panels] of Object.entries({ 49: modern49, 100: modern100 })) 
     await expect(read(plain, colors, plain)).rejects.toMatchObject({ code: "input_draft" });
   });
 }
+
+it("refuses the ninth line of a modern draft when the real prompt scrolled off", async () => {
+  const draft = ["private first line", "notes", "two", "three", "four", "──────────", "☤", "──────────", "❯"];
+  const colors = readFileSync(new URL("../fixtures/hermes-input/modern-49-clipped.ansi", import.meta.url), "utf8");
+  const plain = stripVTControlCharacters(colors);
+  expect(plain.split("\n").slice(1, -2)).toEqual(draft.slice(-8));
+  for (const drawn of [colors, colors.replace("──────────\n☤\n──────────", "five\nsix\n" + "─".repeat(49))]) {
+    const text = stripVTControlCharacters(drawn);
+    await expect(read(text, drawn, text)).rejects.toMatchObject({ code: "input_draft" });
+  }
+});
 
 it.each(["busy-attachment", "busy-attached-draft"] as const)("refuses the recorded input with an image badge (%s)", async (state) => {
   const colors = classic49[state].join("\n");
