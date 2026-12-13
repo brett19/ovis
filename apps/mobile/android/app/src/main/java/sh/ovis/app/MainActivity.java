@@ -77,6 +77,8 @@ public class MainActivity extends BridgeActivity {
 
     private boolean pageShown;
 
+    private int lastPublishedImeDp = -1;
+
     /**
      * The hosted shell this build carries, when this activity opens the hosted origin (home, or a relay PC under it) and
      * answers it from that copy (BundledShell); null where the shell comes from the network, or the page is another.
@@ -1061,11 +1063,25 @@ public class MainActivity extends BridgeActivity {
     private void keepClearOfNavigationButtons() {
         View page = (View) bridge.getWebView().getParent();
         int bars = WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout();
+        bridge.addWebViewListener(
+            new WebViewListener() {
+                @Override
+                public void onPageCommitVisible(WebView webView, String url) {
+                    if (lastPublishedImeDp >= 0) sendNativeImeToPage(webView, lastPublishedImeDp);
+                }
+
+                @Override
+                public void onPageLoaded(WebView webView) {
+                    if (lastPublishedImeDp >= 0) sendNativeImeToPage(webView, lastPublishedImeDp);
+                }
+            }
+        );
         ViewCompat.setOnApplyWindowInsetsListener(page, (view, insets) -> {
             Insets under = insets.getInsets(bars);
             Insets buttons = insets.getInsets(WindowInsetsCompat.Type.tappableElement());
             Insets ime = insets.getInsets(WindowInsetsCompat.Type.ime());
             int decorBottom = getWindow().getDecorView().getPaddingBottom();
+            publishNativeIme(ime.bottom);
             PageInsets result = PageInsets.compute(
                 under.left,
                 under.right,
@@ -1088,6 +1104,21 @@ public class MainActivity extends BridgeActivity {
             }
             return out.build();
         });
+    }
+
+    private void publishNativeIme(int imeBottomPx) {
+        int imeDp = PageInsets.imeDp(imeBottomPx, getResources().getDisplayMetrics().density);
+        if (imeDp == lastPublishedImeDp) return;
+        lastPublishedImeDp = imeDp;
+        WebView webView = bridge != null ? bridge.getWebView() : null;
+        if (webView != null) sendNativeImeToPage(webView, imeDp);
+    }
+
+    private static void sendNativeImeToPage(WebView webView, int imeDp) {
+        webView.evaluateJavascript(
+            "window.__ovisNativeIme=" + imeDp + ";window.dispatchEvent(new CustomEvent('ovis-native-ime',{detail:" + imeDp + "}));",
+            null
+        );
     }
 
     /**

@@ -21,12 +21,36 @@ export function keyboardViewportReference(
   // Chrome resizes-content can shrink 100lvh along with the keyboard. With a
   // typing field (or a keyboard already up), a visual viewport filling the
   // shortened layout is not evidence that the unobstructed window resized.
-  // Fractional device pixel ratios (e.g. 2.625 on 420 dpi Android phones) can
-  // report visualViewport.height and 100lvh slightly (< 1 px) below integer
-  // window.innerHeight; treat only a real inset (>= 1 px) as a split-view resize.
   const resizedWindow = remembered && large < remembered.large && height <= large && large - height <= large * 0.2
-    && (!keyboardActive || height < layout - 1);
+    && (!keyboardActive || height < layout);
   return Math.max(large, resizedWindow ? 0 : remembered?.height ?? 0, layout);
+}
+
+/**
+ * Whether the soft keyboard is open. When the Android native shell reports
+ * WindowInsetsCompat.Type.ime() directly (`nativeIme !== null`: 0 for closed or
+ * split-screen without an IME, > 0 for a docked IME), that independent signal
+ * decides visibility without guessing from fractional-DPR viewport rounding;
+ * outside the native shell, browser geometry decides as before.
+ */
+export function keyboardVisible(params: {
+  nativeIme: number | null;
+  keyboardActive: boolean;
+  virtualKeyboardHeight: number;
+  viewport: { width: number; height: number } | null;
+  clientWidth: number;
+  reference: number;
+}): boolean {
+  if (params.nativeIme !== null) return params.nativeIme > 0;
+  return params.keyboardActive && (
+    params.virtualKeyboardHeight > 0
+    // A pinch zoom narrows the visual viewport and is not a keyboard. Safari's per-site page zoom
+    // (Settings -> Apps -> Safari -> Page Zoom, kept by the home-screen app) also reports as a scale
+    // below 1 while the visual viewport stays as wide as the layout, so the width tells them apart.
+    || (params.viewport !== null
+      && Math.abs(params.viewport.width - params.clientWidth) < 2
+      && params.reference - params.viewport.height > params.reference * 0.2)
+  );
 }
 
 /**

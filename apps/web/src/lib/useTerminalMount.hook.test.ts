@@ -143,6 +143,44 @@ describe("useTerminalMount follow-cursor typing re-engagement (#3329)", () => {
     expect(host.scrollTop).toBe(648 - 360);
   });
 
+  for (const fixed of [false, true]) {
+    it(`keeps scrollTop steady while a stationary cursor still fits during incremental keyboard shrink (${fixed ? "adopted" : "held"}, #3329)`, async () => {
+      const { host, box, term, screen, receivePty } = await mountTerminal({
+        fixed,
+        mirrorWrap: false,
+        coarse: true,
+        narrow: true,
+        cols: 48,
+        rows: 40,
+        hostBox: { clientWidth: 390, clientHeight: 648, scrollWidth: 390, scrollHeight: 648 },
+        screenOffsetLeft: 0,
+        screenOffsetTop: 8,
+      });
+
+      // Row 24 (0-indexed row 23): cursor occupies [376, 392].
+      await receivePty("\x1b[24;1H$ ");
+      document.documentElement.setAttribute("data-keyboard", "");
+
+      const positions: [number, number, number][] = [];
+      for (const height of [400, 392, 391, 300, 272, 271, 260]) {
+        box.clientHeight = height;
+        triggerResize(host);
+        const bottom = screen.offsetTop + (viewRows(term).cursorY + 1) * screen.offsetHeight / term.rows;
+        positions.push([height, host.scrollTop, bottom - host.scrollTop]);
+      }
+
+      expect(positions).toEqual([
+        [400, 0, 392],
+        [392, 0, 392],
+        [391, 1, 391],
+        [300, 92, 300],
+        [272, 120, 272],
+        [271, 121, 271],
+        [260, 132, 260],
+      ]);
+    });
+  }
+
   it("preserves manual horizontal scrollLeft during typing and IME composition while re-engaging vertical scrollTop (#1534)", async () => {
     const { host, term, receivePty } = await mountTerminal({ fixed: true, mirrorWrap: false, cols: 120, rows: 30 });
 

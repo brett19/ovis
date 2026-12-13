@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { keyboardHoldsGrid, keyboardViewportReference } from "./keyboard.ts";
+import { keyboardHoldsGrid, keyboardViewportReference, keyboardVisible } from "./keyboard.ts";
 
 describe("keyboard viewport reference", () => {
   test("Android layout and lvh shrink retains the unobstructed grid (regression: fails on main)", () => {
@@ -11,14 +11,35 @@ describe("keyboard viewport reference", () => {
     expect(keyboardHoldsGrid(reference - 477 > reference * 0.2, 390, 390)).toBe(true);
   });
 
-  test("Android fractional-DPR sub-pixel rounding below integer innerHeight still detects open keyboard (#3328, #3329)", () => {
-    // Measured on 420 dpi Android WebView (dpr 2.625): visualViewport.height and 100lvh are 1517/2.625 = 577.90478515625
-    // while window.innerHeight rounds up to 578. A sub-pixel gap (< 1px) is not a split-view inset.
-    const remembered = { large: 914.2857, height: 914.2857 };
-    const visual = 1517 / 2.625;
-    const reference = keyboardViewportReference(visual, visual, 578, remembered, true);
-    expect(reference).toBe(remembered.height);
-    expect(keyboardHoldsGrid(reference - visual > reference * 0.2, 412, 412)).toBe(true);
+  test("same-width split screen without native IME does not look like an open keyboard at fractional DPRs (#3328)", () => {
+    const remembered = { large: 914, height: 914 };
+    for (const [dpr, physical] of [[2.625, 1517], [2.75, 1592], [3.5, 2026], [1.5, 868]] as const) {
+      const visual = physical / dpr;
+      const layout = Math.round(visual);
+      const reference = keyboardViewportReference(visual, visual, layout, remembered, true);
+      expect(reference).toBe(layout);
+      expect(keyboardVisible({ nativeIme: null, keyboardActive: true, virtualKeyboardHeight: 0, viewport: { width: 412, height: visual }, clientWidth: 412, reference })).toBe(false);
+      expect(keyboardHoldsGrid(reference - visual > reference * 0.2, 412, 412)).toBe(false);
+    }
+  });
+
+  test("native Android IME signal separates open keyboard from same-width split screen across fractional DPRs (#3328, #3329)", () => {
+    const remembered = { large: 914, height: 914 };
+    for (const [dpr, physical] of [[2.625, 1517], [2.75, 1592], [3.5, 2026], [1.5, 868]] as const) {
+      const visual = physical / dpr;
+      const layout = Math.round(visual);
+      // Docked IME open (nativeIme > 0): visible stays true and grid stays held even at fractional DPR.
+      const openRef = keyboardViewportReference(visual, visual, layout, remembered, true);
+      const openVisible = keyboardVisible({ nativeIme: 288, keyboardActive: true, virtualKeyboardHeight: 0, viewport: { width: 412, height: visual }, clientWidth: 412, reference: openRef });
+      expect(openVisible).toBe(true);
+      expect(keyboardHoldsGrid(openVisible, 412, 412)).toBe(true);
+      // Same-width split screen without IME (nativeIme === 0): visible is false and grid refits even if a field stays focused.
+      const splitRef = keyboardViewportReference(visual, visual, layout, remembered, false);
+      const splitVisible = keyboardVisible({ nativeIme: 0, keyboardActive: false, virtualKeyboardHeight: 0, viewport: { width: 412, height: visual }, clientWidth: 412, reference: splitRef });
+      expect(splitRef).toBe(layout);
+      expect(splitVisible).toBe(false);
+      expect(keyboardHoldsGrid(splitVisible, 412, 412)).toBe(false);
+    }
   });
 
   test("iOS visual-only keyboard shrink retains the grid (control)", () => {

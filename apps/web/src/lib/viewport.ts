@@ -1,5 +1,5 @@
 import { shouldSyncViewportOnResume } from "./viewportResume.ts";
-import { keyboardTypingField, keyboardViewportReference } from "./keyboard.ts";
+import { keyboardTypingField, keyboardViewportReference, keyboardVisible } from "./keyboard.ts";
 import { keyboardControl } from "./keyboardControl.ts";
 import { iosDeviceCornerRadius } from "./deviceCorner.ts";
 import { safeAreaInsets } from "./safeArea.ts";
@@ -107,20 +107,28 @@ const syncKeyboard = (): void => {
     applyKeyboard(held);
   }, SHRINK_SETTLE_MS);
 };
+const nativeImeInset = (): number | null => {
+  const value = (window as Window & { __ovisNativeIme?: unknown }).__ovisNativeIme;
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
+};
 const applyKeyboard = (held: boolean): void => {
   const width = window.innerWidth;
   const height = viewport?.height ?? window.innerHeight;
   const large = largeViewport.getBoundingClientRect().height;
   applied = { width, height, large };
   const remembered = unobstructedHeights.get(width);
+  const nativeIme = nativeImeInset();
   const focused = held || typingFocused();
-  const keyboardActive = focused || root.hasAttribute("data-keyboard");
+  const keyboardActive = nativeIme !== null ? nativeIme > 0 : (focused || root.hasAttribute("data-keyboard"));
   const reference = keyboardViewportReference(height, large, window.innerHeight, remembered, keyboardActive);
-  const visible = keyboardActive && ((keyboard?.boundingRect.height ?? 0) > 0
-    // A pinch zoom narrows the visual viewport and is not a keyboard. Safari's per-site page zoom
-    // (Settings → Apps → Safari → Page Zoom, kept by the home-screen app) also reports as a scale
-    // below 1 while the visual viewport stays as wide as the layout, so the width tells them apart.
-    || !!viewport && Math.abs(viewport.width - document.documentElement.clientWidth) < 2 && reference - height > reference * 0.2);
+  const visible = keyboardVisible({
+    nativeIme,
+    keyboardActive,
+    virtualKeyboardHeight: keyboard?.boundingRect.height ?? 0,
+    viewport: viewport ? { width: viewport.width, height } : null,
+    clientWidth: document.documentElement.clientWidth,
+    reference,
+  });
   if (!visible) unobstructedHeights.set(width, { large, height: Math.max(reference, height) });
   root.toggleAttribute("data-keyboard", visible);
   keyboardControl.measure(visible);
@@ -269,6 +277,7 @@ viewport?.addEventListener("resize", syncKeyboard);
 viewport?.addEventListener("scroll", syncKeyboard);
 window.addEventListener("resize", syncKeyboard);
 window.addEventListener("orientationchange", syncKeyboard);
+window.addEventListener("ovis-native-ime", syncKeyboard);
 touch.addEventListener("change", syncKeyboard);
 keyboard?.addEventListener("geometrychange", syncKeyboard);
 document.addEventListener("focusin", syncKeyboard);

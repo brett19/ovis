@@ -85,4 +85,16 @@ public class PageInsetsTest {
         assertFalse(out.stripIme);
         assertFalse(out.changesInsets());
     }
+
+    @Test
+    public void convertsImePixelsToCssDpAcrossFractionalDensities() {
+        assertEquals(0, PageInsets.imeDp(0, 2.625f));
+        assertEquals(0, PageInsets.imeDp(-10, 2.625f));
+        assertEquals(288, PageInsets.imeDp(757, 2.625f));
+        assertEquals(288, PageInsets.imeDp(792, 2.75f));
+        assertEquals(288, PageInsets.imeDp(1008, 3.5f));
+        assertEquals(288, PageInsets.imeDp(432, 1.5f));
+        assertEquals(1, PageInsets.imeDp(1, 3.5f));
+        assertEquals(757, PageInsets.imeDp(757, 0f));
+    }
 }

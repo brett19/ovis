@@ -29,6 +29,12 @@ final class PageInsets {
         return clearsBars() || stripIme;
     }
 
+    static int imeDp(int imeBottomPx, float density) {
+        if (imeBottomPx <= 0) return 0;
+        if (!(density > 0f) || Float.isNaN(density) || Float.isInfinite(density)) return imeBottomPx;
+        return Math.max(1, Math.round(imeBottomPx / density));
+    }
+
     static PageInsets compute(
         int underLeft,
         int underRight,

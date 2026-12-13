@@ -486,10 +486,17 @@ export function useTerminalMount(deps: TerminalMountDeps): void {
           return;
         }
         const row = term.rows > 0 ? screen.offsetHeight / term.rows : 0;
-        const cursorBottom = screen.offsetTop + (viewRows(term).cursorY + 1) * row;
+        const cursorTop = screen.offsetTop + viewRows(term).cursorY * row;
+        const cursorBottom = cursorTop + row;
         const max = Math.max(0, host.scrollHeight - host.clientHeight);
         const beforeTop = host.scrollTop;
-        layoutScroll(host, () => { host.scrollTop = cursorBottom <= host.clientHeight ? 0 : cursorBottom - row >= max ? max : cursorBottom - host.clientHeight; });
+        const currentTop = Math.min(beforeTop, max);
+        const nextTop = cursorBottom > currentTop + host.clientHeight
+          ? Math.min(max, cursorBottom - host.clientHeight)
+          : cursorTop < currentTop
+            ? Math.max(0, cursorTop <= screen.offsetTop ? 0 : cursorTop)
+            : currentTop;
+        layoutScroll(host, () => { host.scrollTop = nextTop; });
         if (host.scrollTop !== beforeTop) syncInputViewport();
       };
       const followTypedCursor = (): void => {
