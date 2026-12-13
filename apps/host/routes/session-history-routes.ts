@@ -19,9 +19,10 @@ import { claudeRecordOnlyIn, claudeStoreOf, herdrLaunchSource, hintedClaudeSourc
 import { AmbiguousClaudeStore, isClaudeProcess, type ClaudeSource } from "../agents/claude/claude-sessions.ts";
 import { coreConnection } from "../herdr-core/runtime.ts";
 import { capabilities } from "../runtime/capabilities.ts";
-import { agentLaunch } from "../panes/agent-launch.ts";
+import { AgentController, type SessionManager } from "../core/index.ts";
+import type { agentLaunch } from "../panes/agent-launch.ts";
 import { recentProcessTable } from "../agents/common/agent-processes.ts";
-import { herdrSocketPath, paneProcessInfo, sessionSnapshot, tabClose, tabCreate } from "../herdr/client.ts";
+import { HerdrError, herdrSocketPath, paneProcessInfo, sessionSnapshot, tabClose, tabCreate } from "../herdr/client.ts";
 import { badRequest, jsonResponse, readJsonObject } from "../platform/http.ts";
 import { errorResponse } from "../herdr/worded-errors.ts";
 import { isSessionHistoryAgent, listSessions, type SessionHistoryOptions } from "../panes/session-history.ts";
@@ -38,6 +39,8 @@ export interface PaneProcesses { shell_pid?: number | null; foreground_processes
 
 interface StoreOptions {
   stores?: SessionHistoryOptions;
+  sessions?: SessionManager;
+  agents?: AgentController;
   snapshot?: () => Promise<Snapshot>;
   paneProcesses?: (paneId: string) => Promise<PaneProcesses | undefined>;
   launchSource?: () => Promise<ClaudeSource>;
@@ -260,6 +263,8 @@ async function resumeIn(
 ): Promise<Response> {
   using lock = lockSessionResume("claude", sessionId);
   if (!lock) return inProgress();
+  const current = options.sessions?.captureLifetime();
+  const checkRuntime = () => { if (current && !current()) throw new HerdrError("connect_failed", "herdr changed while resuming the session"); };
   let snapshot;
   try { snapshot = await (options.snapshot ?? sessionSnapshot)(); } catch (error) { return errorResponse(error); }
   if (!snapshot.workspaces.some((entry) => entry.workspace_id === workspaceId)) return refuse(404, "workspace_not_found", "no such workspace");
@@ -280,6 +285,7 @@ async function resumeIn(
     if (pane.pane_id.includes("/") || resumeSessionId("claude", pane.agent_session) !== sessionId) continue;
     const showing = pane.pane_id === paneId ? found : await paneStore(pane.pane_id, options, { reportedClaude: pane.agent === "claude" });
     if (showing?.store.place === store.place) {
+      checkRuntime();
       options.agentResume?.take("claude", sessionId);
       return jsonResponse({ action: "opened", workspace_id: pane.workspace_id, pane_id: pane.pane_id } satisfies SessionResumeResponse);
     }
@@ -289,23 +295,28 @@ async function resumeIn(
   const tabs = options.tabs ?? { create: tabCreate, close: tabClose };
   if (run.late) return timedOut();
   try {
+    checkRuntime();
     options.agentResume?.take("claude", sessionId);
     const created = await tabs.create({ workspaceId, cwd, ...(store.env === null ? {} : { env: store.env }) });
-    const abandon = async () => { await tabs.close(created.tab.tab_id); return timedOut(); };
+    const close = () => { checkRuntime(); return tabs.close(created.tab.tab_id); };
+    const abandon = async () => { await close(); return timedOut(); };
+    checkRuntime();
     if (run.late) return await abandon();
     const agent = { kind: "claude", args: ["--resume", sessionId] };
     const launched = await (options.tabs ? options.tabs.start(created.root_pane.pane_id, agent)
-      : agentLaunch(created.root_pane.pane_id, agent, undefined, undefined, { resumeLock: lock }));
+      : (options.agents ?? new AgentController({})).launch(created.root_pane.pane_id, agent, undefined, lock));
+    checkRuntime();
     if (run.late) return await abandon();
     if (launched.agent_started) {
       const landed = await startedStore(created.root_pane.pane_id, store.dir, options, () => run.late);
+      checkRuntime();
       if (run.late) return await abandon();
       if (landed === null) {
-        await tabs.close(created.tab.tab_id);
+        await close();
         return refuse(409, "launch_store_unknown", "the new tab's Claude did not say its store in time, so its tab was closed");
       }
       if (!landed.writesListed || !sameStore(landed.store, store)) {
-        await tabs.close(created.tab.tab_id);
+        await close();
         return refuse(409, "launch_store_changed", "the new tab's shell chose another Claude store, so its tab was closed");
       }
     }
