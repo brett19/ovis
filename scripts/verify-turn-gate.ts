@@ -2,7 +2,7 @@
  * Targeted AST pin for `.claude/skills/verify-turn-gate`: hashes only the covered turn-gate
  * declarations in `apps/host/panes/pending-input.ts`, `apps/host/agents/codex/codex-steering.ts`, `apps/host/panes/completion.ts`
  * and `apps/host/core/input.ts` plus the call sites and control-flow guards in
- * `apps/host/core/{pending,pending-dispatch,pending-frames,status,status-collector,server-core}.ts` and `apps/host/herdr-host/collector.ts` that read or mutate the
+ * `apps/host/core/{pending,pending-dispatch,pending-frames,status,status-collector,server-core,session-manager,agent-controller}.ts` and `apps/host/herdr-host/collector.ts` that read or mutate the
  * turn gate, with comments stripped. Unrelated edits in those shared files leave the pin unchanged,
  * while an unverified turn-gate change fails `scripts/verify-turn-gate.test.ts` in `check fast`.
  */
@@ -37,10 +37,12 @@ const CALLER_FILES = [
   "apps/host/core/status.ts",
   "apps/host/core/status-collector.ts",
   "apps/host/core/server-core.ts",
+  "apps/host/core/session-manager.ts",
+  "apps/host/core/agent-controller.ts",
   "apps/host/herdr-host/collector.ts",
 ] as const;
 
-const GATE_CALL_PATTERN = /\bpending\.(?:status|observe|baseline|mark|current|waiting|next|claim|committing|typedAtOnce|settle|confirmRecorded|discard|enqueue|hold|holdQueued|holdItem|rehold|holdPane|move|forget|expire|resend|close|awaitTurn|turnOver)\b|\b(?:committing|behindCodexTurn|createPendingTextDispatch|createPendingFrames|interruptCodexSteering|pendingContext|holdPending|holdPendingPane|movePendingPane|drainPending|deliverySnapshot|clientSnapshot|reconcileCodexDeliveries|steerMark|enterMark)\b|\bhandlers\.onBaseline\b|\bonBaseline\b|\bdeps\.snapshot\b|\bgate\.(?:status|baseline|drain)\b|\bstatusCollectorArgs\b/;
+const GATE_CALL_PATTERN = /\bpending\.(?:status|observe|baseline|mark|current|waiting|next|claim|committing|typedAtOnce|settle|confirmRecorded|discard|enqueue|hold|holdQueued|holdItem|rehold|holdPane|move|forget|expire|resend|close|awaitTurn|turnOver)\b|\b(?:committing|behindCodexTurn|agents\.delivery|createPendingDelivery|nativeText\.send|createPendingTextDispatch|createPendingFrames|interruptCodexSteering|pendingContext|holdPending|holdPendingPane|movePendingPane|drainPending|deliverySnapshot|clientSnapshot|reconcileCodexDeliveries|steerMark|enterMark)\b|\bhandlers\.onBaseline\b|\bonBaseline\b|\bdeps\.snapshot\b|\bgate\.(?:status|baseline|drain)\b|\bstatusCollectorArgs\b/;
 
 const printer = ts.createPrinter({ removeComments: true, newLine: ts.NewLineKind.LineFeed });
 
@@ -235,7 +237,11 @@ export function extractCallerGateSlice(file: string, code: string): string {
     if (returned) hits.push(`${controlContextPath(node, sf)} => return:${printer.printNode(ts.EmitHint.Unspecified, returned, sf)}`);
     if (ts.isCallExpression(node)) {
       const callee = printer.printNode(ts.EmitHint.Unspecified, node.expression, sf);
-      if (GATE_CALL_PATTERN.test(callee)) {
+      // These projections used to live inside the pinned snapshot readers. Their bodies determine
+      // what the queue sees when a status event arrives during a read.
+      if (callee === "sessions.snapshots") {
+        hits.push(`${controlContextPath(node, sf)} => snapshots:${printer.printNode(ts.EmitHint.Unspecified, node, sf)}`);
+      } else if (GATE_CALL_PATTERN.test(callee)) {
         hits.push(`${controlContextPath(node, sf)} => call:${elideBlockBodies(node, sf)}`);
       }
     } else if (ts.isBinaryExpression(node) && isAssignmentOperator(node.operatorToken.kind)) {

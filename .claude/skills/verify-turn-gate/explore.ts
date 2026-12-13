@@ -434,7 +434,7 @@ export async function explore(config: Config, limit = 60_000_000): Promise<Resul
     else w.turn = "queue";
   };
   const uncertain = (w: World, inst: Inst, task: Task): void => {
-    // pending.ts dispatchPendingText: once `wrote` is set every failure is submit_changed, which dispatchPending settles uncertain
+    // pending-dispatch.ts dispatchPendingText: once `wrote` is set every failure is submit_changed, which dispatchPending settles uncertain
     inst.settle(item(inst, task.id), F("submit_changed"), true, false);
     end(w, task);
   };
@@ -567,7 +567,7 @@ export async function explore(config: Config, limit = 60_000_000): Promise<Resul
       }]);
     }
 
-    // ---- a submit that waits: pending.ts pendingFrames.submit, the `waits` branch ----
+    // ---- a submit that waits: pending-frames.ts pendingFrames.submit, the `waits` branch ----
     if (live && !starting && told && free(w0.pane) && w0.used < config.messages) for (const owner of config.owners) for (const hold of [false, true]) {
       out.push([`${owner} sends ${NAMES[w0.used]} to ${hold ? "hold" : "queue"}: the pane is read`, (w, inst) => {
         const task = fresh("submit", NAMES[w.used++]!, owner, "read", w.pane);
@@ -582,7 +582,7 @@ export async function explore(config: Config, limit = 60_000_000): Promise<Resul
         w.tasks.push(fresh("auto", next.message.id, next.owner, "picked", w.pane));
       }]);
     }
-    // ---- Send now and Discard: pending.ts pendingFrames["pending-action"] ----
+    // ---- Send now and Discard: pending-frames.ts pendingFrames["pending-action"] ----
     if (live && !starting && told && free(w0.pane)) for (const r of inst0.records.values()) {
       if (r.paneId !== w0.pane || r.inFlight) continue;
       if ((r.message.state === "queued" || r.message.state === "held") && (config.sendNowDuringRestart || !w0.waits.some((wait) => wait.restart && wait.need.includes("W")))) {
@@ -597,7 +597,7 @@ export async function explore(config: Config, limit = 60_000_000): Promise<Resul
     }
 
     /**
-     * sendCodexTextAsData's mayWrite commits right before turn/start (`committing(false, false, pending.mark(paneId))`), in
+     * The Codex driver's mayWrite commits right before turn/start (`committing(false, false, pending.mark(paneId))`), in
      * one stretch with the server's last look at its thread: the request reaches a Codex that runs no turn. Its answer is
      * awaited (`turn sent`)
      */
@@ -615,7 +615,7 @@ export async function explore(config: Config, limit = 60_000_000): Promise<Resul
         if (config.free) for (const status of STATUSES) {
           taskSteps({ ...t0, ctx: status, reading: false, over: null }, (label, run) => add(`${typist} has read the pane ${status}; ${label}`, (w, inst, task) => { task.ctx = status; task.reading = false; task.over = null; return run(w, inst, task); }));
         }
-        // status.ts clientSnapshot: herdr's answer, or the status of an event applied during the read
+        // session-manager.ts deliverySnapshot, passed as clientSnapshot by AgentController.delivery: herdr's answer or an event during the read
         else if (config.overtake || w0.q.length === 0) add(`${typist} has read the pane ${t0.over ?? w0.h}`, (w, _inst, task) => {
           task.at = task.over !== null ? task.overAt : ++w.seq;
           task.ctx = task.over ?? w.h; task.reading = false; task.over = null; task.overAt = 0;
@@ -654,7 +654,7 @@ export async function explore(config: Config, limit = 60_000_000): Promise<Resul
           });
         }
         else add(`accepted to ${t0.hold ? "hold" : "queue"} (observe ${t0.ctx}, enqueue)`, accept);
-        // pending.ts: a send typed at once asks Codex's own server first (sendCodexTextAsData)
+        // composer.ts: a send typed at once asks the Codex driver first (nativeText.send)
         if (config.served && !t0.lost && resting(t0.ctx) && !t0.hold && !inst0.waiting(t0.lane)) {
           if (serverAtRest(w0)) add("nothing waits: typed at once as a turn, the request reaches Codex's server, at rest", (w, inst, task) => {
             if (config.atOnce && checks("NoAutomaticEnterIntoQueuedTurn") && w.waits.length > 0 && (w.turn === "queue" || w.aq.length > 0)) {
@@ -709,7 +709,7 @@ export async function explore(config: Config, limit = 60_000_000): Promise<Resul
             // a refusal while the wait runs is the one it answers from then on
             if (before !== undefined && inst.current(task.lane) === "blocked") w.dialog = { id: task.id, lane: task.lane, mark: task.mark, before };
           });
-          // dispatchPendingText: Codex's own server is asked before anything is typed (sendCodexTextAsData)
+          // dispatchPendingText: Codex's own server is asked before anything is typed (nativeText.send)
           if (config.served) {
             if (told && serverAtRest(w0)) add(SENT_AS_TURN, sendAsTurn);
             // pending_wait with no status told: the wait is the turn's own end
@@ -755,7 +755,7 @@ export async function explore(config: Config, limit = 60_000_000): Promise<Resul
       if (t0.kind === "steer" && t0.pc === "rpc_read") {
         if (t0.lost || t0.ctx !== "working") add("refused, nothing typed: held", (w, inst, task) => { inst.settle(item(inst, task.id), F("pending_target_changed"), false, false); end(w, task); });
         else add("Send now checks Codex's loaded threads", (_w, _inst, task) => { task.pc = "rpc_loaded"; });
-        // read at rest, a Send now asks Codex's own server for a turn of its own (sendCodexTextAsData); on a turn the
+        // read at rest, a Send now asks Codex's own server for a turn of its own (nativeText.send); on a turn the
         // server says runs, it is typed as before
         if (config.served && !t0.lost && resting(t0.ctx) && told && serverAtRest(w0)) add(SENT_AS_TURN, sendAsTurn);
         return;
@@ -885,7 +885,7 @@ export async function explore(config: Config, limit = 60_000_000): Promise<Resul
         });
       }
     };
-    // ---- a held copy sent again: pending.ts pendingFrames.submit with a resend_id, typed with no claim and no commit ----
+    // ---- a held copy sent again: pending-frames.ts pendingFrames.submit with a resend_id, typed with no claim and no commit ----
     if (live && !starting && told && free(w0.pane)) for (const r of inst0.records.values()) {
       if (r.paneId !== w0.pane || r.inFlight || (r.message.state !== "queued" && r.message.state !== "held")) continue;
       const id = r.message.id;
