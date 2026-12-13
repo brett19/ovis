@@ -21,7 +21,8 @@ interface Entry {
   checkedThrough: number;
   checkedFrom: number;
   checkedTick: number;
-  check: { next: number; version: HistoryVersion; at: number; tick: number } | null;
+  check: { picks: number[]; index: number; version: HistoryVersion; at: number; tick: number } | null;
+  rotor: number;
   checkedAt: number;
   checks: number;
   wanted: number;
@@ -49,6 +50,8 @@ const SLICE_MS = 4;
  */
 const READ_MS = 10_000;
 const CHECK_INTERVAL_MS = 5000;
+const CHECK_SCALE_CHUNK = 4 * CHUNK;
+const CHECK_INTERVAL_MAX_MULTIPLIER = 12;
 /**
  * A same-size rewrite within one filesystem timestamp tick keeps the version (on Windows it often
  * does: two writes a millisecond apart share mtime and ctime). A check vouches for a version it saw
@@ -97,7 +100,7 @@ export function commandHistory(path: string, limit: number, schedule = true, nee
       discard(old);
     }
     entry = {
-      path, session: basename(path, ".jsonl"), version, limit, offset: 0, skipping: false, cutAt: null, spans: [], checked: null, checkedThrough: 0, checkedFrom: -Infinity, checkedTick: -Infinity, check: null,
+      path, session: basename(path, ".jsonl"), version, limit, offset: 0, skipping: false, cutAt: null, spans: [], checked: null, checkedThrough: 0, checkedFrom: -Infinity, checkedTick: -Infinity, check: null, rotor: 0,
       checkedAt: -Infinity, checks: 0, wanted: 0, waiters: 0, ends: [], queued: false, listeners: new Set(), failures: 0, retryAt: 0, timer: null, turns: 0, restarts: 0, leasing: null,
     };
   }
@@ -255,7 +258,8 @@ function due(entry: Entry, now: number): "scan" | "check" | number | null {
     return now >= at ? "check" : at;
   }
   if (entry.checkedThrough < entry.offset || (entry.waiters > 0 && entry.checks < entry.wanted)) return "check";
-  return now >= entry.checkedAt + CHECK_INTERVAL_MS ? "check" : entry.checkedAt + CHECK_INTERVAL_MS;
+  const interval = CHECK_INTERVAL_MS * Math.min(CHECK_INTERVAL_MAX_MULTIPLIER, Math.max(1, Math.ceil(entry.offset / CHECK_SCALE_CHUNK)));
+  return now >= entry.checkedAt + interval ? "check" : entry.checkedAt + interval;
 }
 
 function enqueue(entry: Entry): void {
@@ -371,7 +375,7 @@ async function step(entry: Entry): Promise<void> {
             rest = null;
           } else {
             scan(entry, bytes, arrived < stop || !file.waited() ? stop : arrived + SLICE_MS);
-            if (extends_ && sameVersion(after, now)) entry.checkedThrough = entry.offset;
+            if (extends_ && sameVersion(after, now)) { entry.checkedThrough = entry.offset; entry.checkedAt = Date.now(); }
           }
         } else if (work === "check") {
           rest = null;
@@ -434,6 +438,7 @@ function restart(entry: Entry): void {
   entry.checkedFrom = -Infinity;
   entry.checkedTick = -Infinity;
   entry.check = null;
+  entry.rotor = 0;
   entry.ends = [];
   entry.restarts++;
 }
@@ -478,21 +483,45 @@ function terminals(entry: Entry, bytes: Buffer, from: number, to: number, stop: 
   }
 }
 
+/**
+ * Verifies the cached prefix without re-reading the whole transcript on every append (#5607): each
+ * pass checks the last span (where tail or shifted rewrites land) plus one older span in rotation,
+ * bounding a check to at most two chunks while still covering every span over successive passes.
+ * Shrinking, inode replacement, or a same-size mtime change still discards and rescans from byte 0.
+ */
 async function check(entry: Entry, file: TranscriptFile, now: HistoryVersion, stop: number): Promise<boolean> {
-  if (entry.check === null) { entry.checkedAt = Date.now(); entry.check = { next: 0, version: now, at: entry.checkedAt, tick: performance.now() }; entry.checks++; }
+  if (entry.check === null) {
+    entry.checkedAt = Date.now();
+    const spans = entry.spans;
+    const picks: number[] = [];
+    if (spans.length === 1) picks.push(0);
+    else if (spans.length > 1) {
+      const last = spans.length - 1;
+      const older = entry.rotor % last;
+      entry.rotor = (older + 1) % last;
+      picks.push(older, last);
+    }
+    entry.check = { picks, index: 0, version: now, at: entry.checkedAt, tick: performance.now() };
+    entry.checks++;
+  }
   const pass = entry.check;
-  while (pass.next < entry.spans.length) {
-    const start = pass.next === 0 ? 0 : entry.spans[pass.next - 1]!.end;
-    const span = entry.spans[pass.next]!;
+  while (pass.index < pass.picks.length) {
+    const spanIndex = pass.picks[pass.index]!;
+    const start = spanIndex === 0 ? 0 : entry.spans[spanIndex - 1]!.end;
+    const span = entry.spans[spanIndex]!;
     const bytes = await file.window(start, span.end - start);
     if (entry.check !== pass) return true;
-    const following = entry.spans[pass.next + 1];
-    if (following !== undefined && entry.listeners.size > 0) file.ahead(span.end, following.end - span.end);
+    const nextIndex = pass.picks[pass.index + 1];
+    if (nextIndex !== undefined && entry.listeners.size > 0) {
+      const nextStart = nextIndex === 0 ? 0 : entry.spans[nextIndex - 1]!.end;
+      const nextSpan = entry.spans[nextIndex]!;
+      file.ahead(nextStart, nextSpan.end - nextStart);
+    }
     if (bytes.length !== span.end - start || BigInt(Bun.hash.xxHash3(bytes)) !== span.digest) return false;
-    pass.next++;
+    pass.index++;
     if (performance.now() >= stop) break;
   }
-  if (pass.next >= entry.spans.length) {
+  if (pass.index >= pass.picks.length) {
     entry.check = null;
     entry.checked = pass.version;
     entry.checkedThrough = entry.offset;

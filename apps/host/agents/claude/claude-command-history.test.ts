@@ -911,3 +911,88 @@ it("reads another transcript while one on a network filesystem is stuck in its n
   held.open();
   expect(await first).toMatchObject({ complete: true, ends: [{ id: "a" }] });
 }, 5000);
+
+it("bounds each recheck pass of a growing large transcript to rotating spans and scales the background interval (#5607)", async () => {
+  const s = fixture();
+  writeFileSync(s.path, notice("first") + filler.repeat(18));
+  const past = Math.floor(Date.now() / 1000) - 60;
+  utimesSync(s.path, past, past);
+  const initialLimit = s.limit();
+  expect(await waitCommandHistory(s.path, initialLimit, 60_000)).toMatchObject({ complete: true, through: initialLimit });
+  let windows = 0;
+  let bytesRead = 0;
+  wrapReads((_, work) => (file) => work({
+    ...file,
+    window: async (position, length) => {
+      const bytes = await file.window(position, length);
+      windows += 1;
+      bytesRead += bytes.length;
+      return bytes;
+    },
+  }));
+  let now = Date.now();
+  const clock = spyOn(Date, "now").mockImplementation(() => now);
+  release.push(() => clock.mockRestore());
+  // 6 s later: still within the scaled background check interval for an 18 MB transcript
+  now += 6_000;
+  appendFileSync(s.path, json({ type: "progress", value: "tick-1" }));
+  commandHistory(s.path, initialLimit, true);
+  await commandHistorySettled();
+  expect(windows).toBe(0);
+  // Past the scaled interval: one check pass verifies at most 2 spans (last + one rotating older span)
+  now += 60_000;
+  appendFileSync(s.path, json({ type: "progress", value: "tick-2" }));
+  commandHistory(s.path, initialLimit, true);
+  await commandHistorySettled();
+  expect(windows).toBeGreaterThan(0);
+  expect(windows).toBeLessThanOrEqual(2);
+  expect(bytesRead).toBeLessThanOrEqual(2 * MIB);
+  // Explicit wait after an append reads only the new tail plus at most 2 rotating check spans
+  windows = 0;
+  bytesRead = 0;
+  appendFileSync(s.path, notice("appended"));
+  const updated = await waitCommandHistory(s.path, s.limit(), 60_000);
+  expect(updated).toMatchObject({ complete: true, through: s.limit() });
+  expect(updated!.ends.map((end) => end.id)).toEqual(["first", "appended"]);
+  expect(windows).toBeLessThanOrEqual(3);
+  expect(bytesRead).toBeLessThanOrEqual(3 * MIB);
+}, 10_000);
+
+it("rotates across older spans over successive checks and catches an in-place middle-span rewrite (#5607)", async () => {
+  const s = fixture();
+  const body = notice("a") + filler.repeat(5);
+  writeFileSync(s.path, body);
+  const past = Math.floor(Date.now() / 1000) - 60;
+  utimesSync(s.path, past, past);
+  expect(await waitCommandHistory(s.path, s.limit(), 60_000)).toMatchObject({ complete: true, ends: [{ id: "a" }] });
+  // Rewrite bytes inside middle span (around 2.5 MB) with the same byte length, then grow the file
+  const patchOffset = Math.floor(2.5 * MIB);
+  const fd = openSync(s.path, "r+");
+  const marker = Buffer.from("zzzzzzzzzzzzzzzz");
+  writeSync(fd, marker, 0, marker.length, patchOffset);
+  closeSync(fd);
+  appendFileSync(s.path, notice("after_rewrite"));
+  // Waiters rotate through older spans one per check; within 6 checks span 2 is verified and triggers a full rescan
+  let windowsPerPass: number[] = [];
+  let currentWindows = 0;
+  wrapReads((_, work) => (file) => work({
+    ...file,
+    window: async (position, length) => {
+      currentWindows += 1;
+      return file.window(position, length);
+    },
+  }));
+  let caught = false;
+  for (let pass = 0; pass < 6; pass++) {
+    currentWindows = 0;
+    appendFileSync(s.path, json({ type: "progress", value: `step-${pass}` }));
+    const res = await waitCommandHistory(s.path, s.limit(), 60_000);
+    expect(res!.complete).toBe(true);
+    windowsPerPass.push(currentWindows);
+    // A restart re-scans all >= 6 spans in that pass
+    if (currentWindows >= 6) { caught = true; break; }
+  }
+  expect(caught).toBe(true);
+  // At least one earlier pass before hitting the corrupted span was bounded (<= 3 spans)
+  expect(Math.min(...windowsPerPass)).toBeLessThanOrEqual(3);
+}, 10_000);
