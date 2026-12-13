@@ -1,7 +1,7 @@
 import type { MachineRoster } from "../protocol/machines.ts";
 import { type AgentsApi, createAgentsApi } from "./agents.ts";
 import { OvisError, assertKnownKeys, toOvisError } from "./errors.ts";
-import { type OvisEventStream, type OvisEventsOptions } from "./events.ts";
+import { eventScope, type TrackEventStream } from "./events.ts";
 import type { FapLink, FapLinkMode } from "./fap-client.ts";
 import { createNativeClient, type NativeClient } from "./core.ts";
 import { type OvisTransport, assertValidMachineId, requestJson } from "./transport.ts";
@@ -64,20 +64,20 @@ export interface MachineClientFactoryDeps {
   readonly transport: OvisTransport;
   readonly getFapLink: (machineId?: string, mode?: FapLinkMode) => FapLink;
   readonly closeFapLink: (machineId?: string, mode?: FapLinkMode) => Promise<void>;
-  readonly trackEventStream: (stream: OvisEventStream) => OvisEventStream;
+  readonly trackEventStream: TrackEventStream;
 }
 
 /** Creates a machine-scoped client view sharing the parent transport and FAP link lifecycle. */
 export function createMachineClient(id: string, deps: MachineClientFactoryDeps): MachineClient {
-  const native = createNativeClient({ transport: deps.transport }, id);
+  const streams = eventScope(deps.trackEventStream);
+  const native = createNativeClient({ transport: deps.transport }, id, streams.track);
   const scopeId = native.id === "local" ? undefined : native.id;
-  const close = (): Promise<void> => deps.closeFapLink(scopeId);
+  const close = async (): Promise<void> => {
+    await Promise.all([streams.close(), deps.closeFapLink(scopeId)]);
+  };
   return {
     ...native,
     agents: createAgentsApi(() => deps.getFapLink(scopeId)),
-    events(options?: OvisEventsOptions) {
-      return deps.trackEventStream(native.events(options));
-    },
     fapLink(mode?: FapLinkMode): FapLink {
       return deps.getFapLink(scopeId, mode);
     },

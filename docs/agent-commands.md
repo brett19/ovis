@@ -38,6 +38,20 @@ answer or a connection that never opened types the command; no answer after the 
 or agent picked in OpenCode's terminal but not yet sent there is not used by a routed command,
 where the TUI's own Enter would commit it first.
 
+## How Ovis chooses an agent driver
+
+The host resolves the running agent before it looks up the
+[driver](../apps/host/agents/agent-driver.ts). The driver selects the launch strategy,
+command source, version reader, command syntax, model control and session-history support.
+A custom agent without those capabilities keeps the ordinary terminal path.
+[Pane control](../apps/host/pane-models/pane-control.ts) checks the actual connection or
+process at the time of the request. A supported agent name alone cannot authorize a write.
+
+Chat, the SDK and the CLI use the same pane endpoints. The browser keeps its existing
+connection for typing and acknowledgements. The SDK opens a connection for a single submit.
+Both use the [same submit frames and receipt rules](../packages/protocol/submit.ts).
+Terminal keystrokes keep their separate input receipts.
+
 ## Where the rows come from
 
 Every agent has a source in [`apps/host/skills/`](../apps/host/skills/), registered in

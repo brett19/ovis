@@ -1,7 +1,8 @@
 /** A PC's workspaces, tabs and worktrees over HTTP, and the agent sessions a workspace can resume. */
 import { machinePath } from "../../../../../packages/protocol/machines.ts";
 import type { WorkspaceMoved, CreateWorktreeRequest, CreateTabRequest, CreateWorkspaceRequest, MoveTabRequest, MoveTabToWorkspaceRequest, TabMoved, TabMovedToWorkspace, OpenWorktreeRequest, RemoveWorktreeRequest, SessionHistoryAgent, SessionHistoryResponse, SessionResumeRequest, SessionResumeResponse, TabCreated, WorkspaceCreated, WorktreeInventory, WorktreeListing, WorktreeOpened, WorktreeRemoved } from "../../../../../packages/protocol/protocol.ts";
-import { sendJson, getJson, routeMissing, ApiError } from "../api.ts";
+import { createTab as requestTab, historyUrl, resumeSession as requestResume, sessionHistory } from "../../../../../packages/sdk/session-requests.ts";
+import { sendJson, getJson, postJson, routeMissing, ApiError } from "../api.ts";
 
 /**
  * POST /api/workspace/create: a new herdr workspace (and an agent started in its root
@@ -32,13 +33,11 @@ export async function openWorktree(request: OpenWorktreeRequest, machineId = "lo
 }
 
 export function fetchSessionHistory(workspaceId: string, agent: SessionHistoryAgent, machineId = "local", paneId: string | null = null): Promise<SessionHistoryResponse> {
-  const query = new URLSearchParams({ workspace_id: workspaceId, agent, ...(paneId === null ? {} : { pane_id: paneId }) });
-  return getJson<SessionHistoryResponse>(`${machinePath(machineId, "sessions/history")}?${query.toString()}`, { cache: "no-store" });
+  return sessionHistory(getJson, machineId, { workspaceId, agent, paneId: paneId ?? undefined });
 }
 
-export async function resumeSession(request: SessionResumeRequest, machineId = "local"): Promise<SessionResumeResponse> {
-  const response = await sendJson(machinePath(machineId, "sessions/resume"), "POST", request);
-  return (await response.json()) as SessionResumeResponse;
+export function resumeSession(request: SessionResumeRequest, machineId = "local"): Promise<SessionResumeResponse> {
+  return requestResume(postJson, machineId, request);
 }
 
 /**
@@ -48,7 +47,7 @@ export async function resumeSession(request: SessionResumeRequest, machineId = "
  * could not be asked rejects, so the caller asks again when it comes back.
  */
 export async function sessionHistoryOffered(machineId = "local"): Promise<boolean> {
-  try { await getJson(machinePath(machineId, "sessions/history")); return true; }
+  try { await getJson(historyUrl(machineId)); return true; }
   catch (error) {
     if (routeMissing(error)) return false;
     if (error instanceof ApiError && error.status < 500) return true;
@@ -56,9 +55,8 @@ export async function sessionHistoryOffered(machineId = "local"): Promise<boolea
   }
 }
 
-export async function createTab(request: CreateTabRequest, machineId = "local"): Promise<TabCreated> {
-  const response = await sendJson(machinePath(machineId, "tab/create"), "POST", request);
-  return (await response.json()) as TabCreated;
+export function createTab(request: CreateTabRequest, machineId = "local"): Promise<TabCreated> {
+  return requestTab(postJson, machineId, request);
 }
 
 export async function renameTab(tabId: string, label: string, machineId = "local"): Promise<void> {

@@ -53,6 +53,60 @@ The host refuses the message if the agent has left the pane for a shell. The rec
 submission. Read the conversation for the answer. If you get `outcome_unknown`, inspect the
 pane before trying again.
 
+## Keep a selection across a delay
+
+If a person chooses a pane before a send, pass the selected row's `target`. The SDK checks
+the machine and pane. The host checks the runtime, terminal and reported conversation again
+after waiting for input. A target is a check against a stale selection. It grants no access.
+
+```ts
+const row = (await pc.sessions.list()).find(item => item.paneId === "w1:p1")
+if (!row?.target) throw new Error("No confirmed conversation for this pane")
+const selected = pc.sessions.get(row.paneId)
+await selected.send("Review the last commit", { target: row.target })
+```
+
+A missing runtime identity or an unconfirmed session gives `target: null`. This includes
+terminals where the runtime only knows the last conversation it saw. A targeted send requires
+the `session-target` feature. An older host gets no message. When the target changes, list
+sessions again and ask the user to pick. With no target, `send` addresses the current agent.
+
+For a model picker, pass the `binding` returned by `model()` with the chosen model or effort.
+The CLI and MCP tools take the same optional `target` and `binding` fields.
+
+```ts
+const choices = await selected.model()
+const next = choices.models.find(choice => choice.id !== choices.current.model)
+if (next && choices.binding) {
+	const result = await selected.setModel(next.id, { binding: choices.binding })
+	console.log(result.applied)
+}
+```
+
+A stale pick fails with HTTP 409. Refresh the choices before trying again. Older clients
+can still submit a model or effort without a binding.
+
+## Watch one pane
+
+`live.events()` observes the selected PC and pane. It starts with a snapshot. A missing
+pane appears as `null`. When the host supports detached watches, the stream also receives
+conversation and prompt changes without attaching a terminal. After a `missed` event,
+use the next snapshot and read the conversation again. A move refreshes the original
+address. Select the new pane ID to follow the move.
+
+```ts
+await using events = live.events({ signal: AbortSignal.timeout(30_000) })
+for await (const event of events) {
+	if (event.kind === "snapshot" && !event.pane) break
+	if (event.kind === "frame" && event.frame.type === "conversation-changed") {
+		console.log(await live.read({ prompts: 1 }))
+	}
+}
+```
+
+Closing a machine handle stops its own event streams. Closing the full client also stops
+the streams on child handles.
+
 ## Resume a saved session
 
 ```sh

@@ -1,3 +1,4 @@
+import { isMachinePath, machinePath as apiPath, wsEventsPath as socketPath } from "../protocol/machines.ts";
 import type { SessionSnapshot } from "../protocol/protocol.ts";
 import { OvisError, assertKnownKeys, fromHttpError } from "./errors.ts";
 
@@ -104,10 +105,6 @@ export function isLoopbackHostname(hostname: string): boolean {
   return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
 }
 
-function isMachinePrefixedPath(pathname: string): boolean {
-  return pathname === "/api/machines" || pathname.startsWith("/api/machines/");
-}
-
 function assertTransportSecurity(target: URL, allowInsecureTransport: boolean): void {
   const isPlaintext = target.protocol === "http:" || target.protocol === "ws:";
   if (isPlaintext && !isLoopbackHostname(target.hostname) && !allowInsecureTransport) {
@@ -183,7 +180,7 @@ export function createHttpTransport(options: HttpTransportOptions): OvisTranspor
     if (sameOrigin && !headers.has("origin")) {
       headers.set("origin", origin);
     }
-    if (sameOrigin && isMachinePrefixedPath(target.pathname) && !headers.has("x-herdr-machine")) {
+    if (sameOrigin && isMachinePath(target.pathname) && !headers.has("x-herdr-machine")) {
       headers.set("x-herdr-machine", "1");
     }
     return headers;
@@ -283,19 +280,12 @@ export function createHttpTransport(options: HttpTransportOptions): OvisTranspor
 /** Rewrites `/api/...` paths to `/api/machines/<id>/...` when targeting a remote machine. */
 export function machinePath(path: string, machineId?: string): string {
   const normalized = normalizeOptionalMachineId(machineId);
-  if (normalized === undefined) return path;
-  if (path.startsWith("/api/machines/")) return path;
-  if (path.startsWith("/api/")) {
-    return `/api/machines/${encodeURIComponent(normalized)}/${path.slice("/api/".length)}`;
-  }
-  return path;
+  return normalized === undefined || !path.startsWith("/api/") ? path : apiPath(normalized, path);
 }
 
 /** Returns `/ws` for local or `/ws?machine_id=<id>` for a remote machine. */
 export function wsEventsPath(machineId?: string): string {
-  const normalized = normalizeOptionalMachineId(machineId);
-  if (normalized === undefined) return "/ws";
-  return `/ws?machine_id=${encodeURIComponent(normalized)}`;
+  return socketPath(normalizeOptionalMachineId(machineId));
 }
 
 async function readBoundedErrorBody(response: Response): Promise<unknown> {

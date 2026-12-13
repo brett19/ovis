@@ -6,12 +6,14 @@ import type { OvisTransport } from "./transport.ts";
 const model = { via: "codex", models: [], efforts: [], current: { model: "old", effort: null } } as const;
 
 const snapshot = {
+  herdr_lifetime: "generation",
   workspaces: [{ workspace_id: "w" }],
   tabs: [{ tab_id: "t", workspace_id: "w" }],
   agents: [{ pane_id: "p", agent: "codex" }],
   panes: [
     { pane_id: "shell", workspace_id: "w", tab_id: "t", agent_status: "working" },
-    { pane_id: "p", workspace_id: "w", tab_id: "t", terminal_id: "term", agent_status: "idle" },
+    { pane_id: "p", workspace_id: "w", tab_id: "t", terminal_id: "term", agent_status: "idle", agent: "codex",
+      agent_session: { agent: "codex", kind: "id", value: "thread", source: "herdr:codex" } },
   ],
 };
 
@@ -47,6 +49,10 @@ describe("native Ovis sessions", () => {
     const sessions = await machine.sessions.list();
     expect(sessions.map(s => [s.paneId, s.agent, s.workspaceId, s.terminalId])).toEqual([["p", "codex", "w", "term"]]);
     const live = machine.sessions.get(sessions[0]!.paneId);
+    const target = sessions[0]!.target;
+    expect(target).toMatchObject({ machineId: "worker", paneId: "p" });
+    if (!target) throw new Error("Expected a bound session");
+    await expect(client.sessions.get("p").send("hi", { target })).rejects.toMatchObject({ code: "pending_target_changed" });
     expect((await live.read({ before: "a/b", prompts: 2 })).source).toBe("codex-transcript");
     expect((await live.terminal.read()).text).toBe("terminal");
     expect((await live.commands())[0]).toMatchObject({ name: "review", trigger: "$" });
@@ -62,9 +68,9 @@ describe("native Ovis sessions", () => {
     const { transport, calls, changes } = nativeHost();
     const live = createNativeClient({ transport }).sessions.get("p");
     expect(await live.model()).toMatchObject(model);
-    expect(await live.setModel("small")).toMatchObject({ ...model, applied: false });
+    expect(await live.setModel("small", { binding: "selection" })).toMatchObject({ ...model, applied: false });
     expect(await live.setReasoning("high")).toMatchObject({ ...model, applied: false });
-    expect(changes).toEqual([{ pane_id: "p", model: "small" }, { pane_id: "p", effort: "high" }]);
+    expect(changes).toEqual([{ pane_id: "p", model: "small", binding: "selection" }, { pane_id: "p", effort: "high" }]);
     expect(calls).toEqual(["GET /api/pane/model?pane_id=p", "POST /api/pane/model", "POST /api/pane/model"]);
   });
 
@@ -76,6 +82,33 @@ describe("native Ovis sessions", () => {
     await expect(live.read({ prompts: 0 })).rejects.toMatchObject({ kind: "usage" });
     await expect(live.setModel("")).rejects.toMatchObject({ kind: "usage" });
     expect(calls).toEqual([]);
+  });
+
+  it("passes cancellation to every pane read and never submits an already cancelled change", async () => {
+    const { transport, calls } = nativeHost();
+    const fetch = transport.fetch.bind(transport);
+    const reads: RequestInit[] = [];
+    transport.fetch = (path, init) => {
+      reads.push(init ?? {});
+      return fetch(path, init);
+    };
+    const controller = new AbortController();
+    const signal = controller.signal;
+    const live = createNativeClient({ transport }, "worker").sessions.get("p/1");
+    await live.read({ since: "a+b", from: "x & y", signal });
+    await live.commands({ signal });
+    await live.model({ signal });
+    controller.abort();
+    await expect(live.setReasoning("high", { signal })).rejects.toMatchObject({ kind: "timeout", code: "aborted" });
+    expect(calls).toEqual([
+      "GET /api/machines/worker/pane/conversation?pane_id=p%2F1&since=a%2Bb&from=x+%26+y",
+      "GET /api/machines/worker/pane/commands?pane_id=p%2F1",
+      "GET /api/machines/worker/pane/model?pane_id=p%2F1",
+    ]);
+    for (const init of reads) {
+      expect(init.signal).toBe(signal);
+      expect(init.cache).toBe("no-store");
+    }
   });
 
   it("never treats an unanswered model change as safe to retry", async () => {

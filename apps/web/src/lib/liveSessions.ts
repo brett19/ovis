@@ -1,0 +1,67 @@
+import { paneSessionKey } from "../../../../packages/protocol/live-session.ts";
+import type { HerdrPane } from "../../../../packages/protocol/protocol.ts";
+
+type ObservedPane = Pick<HerdrPane, "pane_id" | "agent" | "agent_session" | "cwd" | "foreground_cwd"> & Partial<Pick<HerdrPane, "terminal_id">>;
+type Roster = { id: string; snapshot: { herdr_lifetime?: string; panes: readonly ObservedPane[] } | null };
+
+interface Scope {
+  session: string;
+  commands: string;
+  named: boolean;
+}
+
+export function paneKey(paneId: string, machineId: string): string {
+  return `${machineId}\u0000${paneId}`;
+}
+
+const scopes = new Map<string, Map<string, Scope>>();
+const moving = new Map<string, { token: string; event: number }>();
+let events = 0;
+
+export function paneSessionEvents(): number {
+  return events;
+}
+
+export function paneScopesMoving(machineId: string): string | undefined {
+  return moving.get(machineId)?.token;
+}
+
+export function beginSessionMove(machineId: string): void {
+  events++;
+  moving.set(machineId, { token: `moving:${events}`, event: events });
+}
+
+export function observePaneSessions(machines: readonly Roster[], readAfter?: number): void {
+  for (const { id, snapshot } of machines) {
+    if (snapshot === null) continue;
+    const move = moving.get(id);
+    if (move) {
+      if (readAfter === undefined || readAfter < move.event) continue;
+      moving.delete(id);
+    }
+    const panes = new Map<string, Scope>();
+    for (const pane of snapshot.panes) {
+      const session = `${snapshot.herdr_lifetime ?? ""}\u0000${paneSessionKey(pane)}`;
+      panes.set(pane.pane_id, {
+        session,
+        commands: `${session}\u0000${pane.foreground_cwd ?? pane.cwd ?? ""}`,
+        named: Boolean(pane.agent_session?.value),
+      });
+    }
+    scopes.set(id, panes);
+  }
+}
+
+export function paneCommandScope(paneId: string, machineId: string): string {
+  return scopes.get(machineId)?.get(paneId)?.commands ?? "";
+}
+
+export function sessionNow(key: string): string | undefined {
+  const split = key.indexOf("\u0000");
+  const id = key.slice(0, split);
+  return paneScopesMoving(id) ?? scopes.get(id)?.get(key.slice(split + 1))?.session;
+}
+
+export function namesSession(paneId: string, machineId: string): boolean {
+  return !moving.has(machineId) && scopes.get(machineId)?.get(paneId)?.named === true;
+}

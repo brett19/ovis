@@ -546,13 +546,21 @@ export async function invokeSurface(
       return target.sessions.get(readString(args, "paneId", toolName, true)).model({ signal });
     case "sessions.set_model":
       return target.sessions.get(readString(args, "paneId", toolName, true))
-        .setModel(readString(args, "model", toolName, true), { signal });
+        .setModel(readString(args, "model", toolName, true), { binding: readString(args, "binding", toolName), signal });
     case "sessions.set_reasoning":
       return target.sessions.get(readString(args, "paneId", toolName, true))
-        .setReasoning(readString(args, "effort", toolName, true), { signal });
-    case "sessions.send":
-      return target.sessions.get(readString(args, "paneId", toolName, true))
-        .send(readString(args, "message", toolName, true), { signal });
+        .setReasoning(readString(args, "effort", toolName, true), { binding: readString(args, "binding", toolName), signal });
+    case "sessions.send": {
+      const expected = readObject(args, "target", toolName);
+      return target.sessions.get(readString(args, "paneId", toolName, true)).send(readString(args, "message", toolName, true), {
+        signal,
+        target: expected && {
+          machineId: readString(expected, "machineId", toolName, true),
+          paneId: readString(expected, "paneId", toolName, true),
+          binding: readString(expected, "binding", toolName, true),
+        },
+      });
+    }
     case "sessions.history":
     case "sessions.resume": {
       const source = {

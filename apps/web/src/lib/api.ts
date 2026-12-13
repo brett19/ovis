@@ -1,3 +1,7 @@
+import { beginSessionMove, namesSession, paneKey, sessionNow } from "./liveSessions.ts";
+export { observePaneSessions, paneSessionEvents, paneCommandScope, paneScopesMoving } from "./liveSessions.ts";
+export { paneSessionKey } from "../../../../packages/protocol/live-session.ts";
+import { conversationUrl, paneCommands, paneModel, readConversation, updatePaneModel, type ConversationPage } from "../../../../packages/sdk/session-requests.ts";
 import { apiFetch } from "./api-request-id.ts";
 import { CompactAgentsError, expandMachine, type WireMachine } from "../../../../packages/protocol/compact-agents.ts";
 import { parsePreferencesConflict, type PreferencesConflict, type PreferencesPut, type SharedPreferences } from "../../../../packages/protocol/preferences.ts";
@@ -15,7 +19,7 @@ import { parseSystemReport } from "./systemReport.ts";
 import { TAILNET_NODE_ROUTES, type TailnetNodesAnswer } from "../../../../packages/protocol/tailnet-nodes.ts";
 import { otherPcServer } from "./relay/otherPcs.ts";
 import { LOCAL_MACHINE, MACHINE_ACTIONS, MACHINE_ACTIONS_QUERY, machinePath, type OwnJoinRequest, type BridgeHealth, type HerdrCoreFacts, type HerdrIdentity, type HerdrRuntimeFacts, type Machine, type MachineRoster, type PcInstallJob, type PcInstallRequest, type PendingKey, type RuntimeName, type SetupAction, type SetupJob, type SetupRequest } from "../../../../packages/protocol/machines.ts";
-import type { HerdrPane, AgentKind, AgentRenameRequest, CommandOutcome, ConversationResponse, DevicesRevokedAll, FocusPaneRequest, HealthAuth, IntegrationsResponse, LanExposure, DirectExposure, SecuritySummary, InteractivePrompt, OmoActivity, ClaudeArtifact, OmpBtwHistory, SideQuestionAnswer, PaneBackgroundAgentDetail, DeviceKind, PairedDevice, PairingCode, PaneDirection, PaneInfo, PanePlan, PanePromptResponse, PaneReadResult, PaneResized, PaneSplit, PaneSwapped, PaneZoomed, PaneFindRequest, PaneFindResponse, PlanStep, PromptAnswer, PushKey, PortalAuth, PortalInvite, PushSubscriptionStatus, PortalStatus, RelayStatus, RemoteAccess, ResizePaneRequest, SessionSnapshot, SetSplitRatioRequest, SlashCommand, SplitPaneDirection, SplitPaneRequest, SwapPaneRequest, MovePaneRequest, PaneMoved, UpdateInstallRequest, StatuslineState, UsageReport, PluginActionRequest, PluginActionResult, PluginActions, PluginActionsResponse, ZoomPaneRequest } from "../../../../packages/protocol/protocol.ts";
+import type { AgentKind, AgentRenameRequest, CommandOutcome, ConversationResponse, DevicesRevokedAll, FocusPaneRequest, HealthAuth, IntegrationsResponse, LanExposure, DirectExposure, SecuritySummary, InteractivePrompt, OmoActivity, ClaudeArtifact, OmpBtwHistory, SideQuestionAnswer, PaneBackgroundAgentDetail, DeviceKind, PairedDevice, PairingCode, PaneDirection, PaneInfo, PanePlan, PanePromptResponse, PaneReadResult, PaneResized, PaneSplit, PaneSwapped, PaneZoomed, PaneFindRequest, PaneFindResponse, PlanStep, PromptAnswer, PushKey, PortalAuth, PortalInvite, PushSubscriptionStatus, PortalStatus, RelayStatus, RemoteAccess, ResizePaneRequest, SessionSnapshot, SetSplitRatioRequest, SlashCommand, SplitPaneDirection, SplitPaneRequest, SwapPaneRequest, MovePaneRequest, PaneMoved, UpdateInstallRequest, StatuslineState, UsageReport, PluginActionRequest, PluginActionResult, PluginActions, PluginActionsResponse, ZoomPaneRequest } from "../../../../packages/protocol/protocol.ts";
 import { SUPPORTED_AGENT_KINDS } from "../../../../packages/protocol/supported-agents.ts";
 import type { PaneScrollInfo } from "../../../../packages/protocol/runtime-api.ts";
 import { readInstalledNotes, readUpdateNotes, type HerdrUpdateStatus, type InstalledNotes, type UpdateNotes, type UpdateRequest, type UpdateStatus } from "../../../../packages/protocol/update.ts";
@@ -550,10 +554,8 @@ export async function fetchPaneTranscript(paneId: string, lines: number, machine
   }
 }
 
-export type ConversationPageQuery = {
-  before?: string; since?: string; from?: string;
+export type ConversationPageQuery = ConversationPage & {
   history_id?: string | undefined;
-  prompts?: number | undefined;
   fresh?: boolean;
   signal?: AbortSignal | undefined;
 };
@@ -573,9 +575,6 @@ interface ConversationAnswer {
   session: string | undefined;
 }
 
-function paneKey(paneId: string, machineId: string): string {
-  return `${machineId}\u0000${paneId}`;
-}
 const conversationAnswers = new Map<string, ConversationAnswer>();
 export const CONVERSATION_ANSWERS_KEPT = 24;
 /** …and this much of them: enough for the panes of ten open tabs at the default page size. */
@@ -634,67 +633,8 @@ function trimConversationAnswers(keep: string): void {
   }
 }
 
-const paneSessions = new Map<string, string>();
-const paneCommandScopes = new Map<string, string>();
-const movingSessions = new Map<string, { token: string; event: number }>();
-let movingEvents = 0;
-
-function sessionNow(pane: string): string | undefined {
-  return movingSessions.get(pane.slice(0, pane.indexOf("\u0000")))?.token ?? paneSessions.get(pane);
-}
-
-/**
- * The session names the conversation: herdr reports the pane's agent_session, and its PC has said nothing
- * since. A press read is started and taken only then: a pane with no reported session can change
- * conversation with nothing on the client changing, so its chat asks the server on mount, as before #2562.
- */
-function namesSession(session: string | undefined): boolean {
-  return session !== undefined && !movingToken(session) && !session.endsWith("\u0000");
-}
-const movingToken = (session: string): boolean => session.startsWith("moving:");
-
-export function paneSessionEvents(): number {
-  return movingEvents;
-}
-
-export function paneSessionKey(pane: Pick<HerdrPane, "agent" | "agent_session">): string {
-  return `${pane.agent ?? ""}\u0000${pane.agent_session?.value ?? ""}`;
-}
-
-/**
- * Takes every pane's session from a roster as it arrives, before any chat renders from it. A herdr that
- * replaced another reuses its pane IDs, so the session is the herdr's too; a pane the roster no longer
- * lists has none.
- */
-export function observePaneSessions(machines: readonly { id: string; snapshot: { herdr_lifetime?: string; panes: readonly Pick<HerdrPane, "pane_id" | "agent" | "agent_session" | "cwd" | "foreground_cwd">[] } | null }[], readAfter?: number): void {
-  for (const machine of machines) {
-    if (machine.snapshot === null) continue;
-    const moving = movingSessions.get(machine.id);
-    if (moving !== undefined && readAfter !== undefined && readAfter >= moving.event) movingSessions.delete(machine.id);
-    const listed = new Set<string>();
-    for (const pane of machine.snapshot.panes) {
-      const key = paneKey(pane.pane_id, machine.id);
-      listed.add(key);
-      const session = `${machine.snapshot.herdr_lifetime ?? ""}\u0000${paneSessionKey(pane)}`;
-      paneSessions.set(key, session);
-      paneCommandScopes.set(key, `${session}\u0000${pane.foreground_cwd ?? pane.cwd ?? ""}`);
-    }
-    for (const key of paneSessions.keys()) if (key.startsWith(paneKey("", machine.id)) && !listed.has(key)) paneSessions.delete(key);
-    for (const key of paneCommandScopes.keys()) if (key.startsWith(paneKey("", machine.id)) && !listed.has(key)) paneCommandScopes.delete(key);
-  }
-}
-
-export function paneCommandScope(paneId: string, machineId: string): string {
-  return paneCommandScopes.get(paneKey(paneId, machineId)) ?? "";
-}
-
-export function paneScopesMoving(machineId: string): string | undefined {
-  return movingSessions.get(machineId)?.token;
-}
-
 export function paneSessionsMoving(machineId: string): void {
-  movingEvents += 1;
-  movingSessions.set(machineId, { token: `moving:${movingEvents}`, event: movingEvents });
+  beginSessionMove(machineId);
   for (const [url, pressed] of pressReads) if (pressed.pane.startsWith(paneKey("", machineId))) pressReads.delete(url);
 }
 
@@ -711,15 +651,6 @@ export function pinPaneConversation(paneId: string, machineId = "local"): void {
 
 export function unpinPaneConversation(paneId: string, machineId = "local"): void {
   pinnedConversations.delete(paneKey(paneId, machineId));
-}
-
-function conversationUrl(paneId: string, machineId: string, page: ConversationPageQuery): string {
-  const query = new URLSearchParams({ pane_id: paneId });
-  if (page.before !== undefined) query.set("before", page.before);
-  if (page.since !== undefined) query.set("since", page.since);
-  if (page.from !== undefined) query.set("from", page.from);
-  if (page.prompts !== undefined) query.set("prompts", String(page.prompts));
-  return machinePath(machineId, `pane/conversation?${query.toString()}`);
 }
 
 export function peekPaneConversation(paneId: string, machineId = "local", prompts?: number): ConversationResponse | undefined {
@@ -742,7 +673,7 @@ let newestReads = 0;
  */
 export function prefetchPaneConversation(paneId: string, machineId: string, prompts: number): void {
   const pane = paneKey(paneId, machineId);
-  if (pinnedConversations.has(pane) || !namesSession(sessionNow(pane))) return;
+  if (pinnedConversations.has(pane) || !namesSession(paneId, machineId)) return;
   const url = conversationUrl(paneId, machineId, { prompts });
   if (pressReads.has(url)) return;
   const cached = currentAnswer(url, pane)?.body;
@@ -774,7 +705,7 @@ async function readPaneConversation(paneId: string, machineId: string, page: Con
   const pressed = polled ? pressReads.get(url) : undefined;
   if (pressed !== undefined) {
     pressReads.delete(url);
-    if (performance.now() - pressed.at < PRESS_READ_MS && pressed.session === session && namesSession(session)) {
+    if (performance.now() - pressed.at < PRESS_READ_MS && pressed.session === session && namesSession(paneId, machineId)) {
       if (pressed.answer !== undefined) return { ...pressed.answer };
       const abort = () => pressed.controller.abort(page.signal?.reason);
       page.signal?.addEventListener("abort", abort, { once: true });
@@ -791,9 +722,8 @@ async function readPaneConversation(paneId: string, machineId: string, page: Con
   if (polled) lastNewestRead.set(url, read);
   if (plain !== undefined) lastNewestRead.set(plain, read);
   const known = polled ? currentAnswer(url, pane) : undefined;
-  const requestUrl = page.history_id === undefined ? url : `${url}&history_id=${encodeURIComponent(page.history_id)}`;
   const { response, body } = await withChatReadDeadline(async (signal) => {
-    const response = await apiFetch(requestUrl, { cache: "no-store", signal, ...(known && !page.fresh ? { headers: { "if-none-match": known.etag } } : {}) });
+    const response = await readConversation(apiFetch, url, { signal, historyId: page.history_id, etag: page.fresh ? undefined : known?.etag });
     const received = performance.now(), receivedWall = Date.now();
     if (response.status === 304 && known) {
       observeWaitingClock(waitingKey(machineId, paneId), response.headers.get("x-server-time"), received, receivedWall, true);
@@ -1009,6 +939,10 @@ export async function sendJson(url: string, method: "POST" | "PATCH" | "PUT" | "
   return response;
 }
 
+export async function postJson<T>(url: string, body: unknown): Promise<T> {
+  return (await sendJson(url, "POST", body)).json() as Promise<T>;
+}
+
 export async function fetchPluginActions(machineId = "local"): Promise<PluginActions[]> {
   return (await getJson<PluginActionsResponse>(machinePath(machineId, "plugins/actions"))).plugins;
 }
@@ -1058,7 +992,7 @@ export async function focusPane(paneId: string, machineId = "local"): Promise<vo
 
 /** GET /api/pane/model: the models and efforts the pane's agent offers and runs; 404 where it cannot be changed from here. */
 export async function fetchPaneModel(paneId: string, machineId = "local", signal?: AbortSignal): Promise<PaneModelState> {
-  return getJson<PaneModelState>(machinePath(machineId, `pane/model?${new URLSearchParams({ pane_id: paneId }).toString()}`), { cache: "no-store", ...(signal ? { signal } : {}) });
+  return paneModel(getJson, machineId, paneId, signal);
 }
 
 /** The installed agent's model list on this PC; else why not, where the user can change it, or null if that PC has no list for it. */
@@ -1075,7 +1009,7 @@ export async function fetchAgentModels(agent: string, machineId = "local", signa
 
 /** POST /api/pane/model: what the agent reports after the change. */
 export async function changePaneModel(change: PaneModelChange, machineId = "local"): Promise<PaneModelChanged> {
-  return (await sendJson(machinePath(machineId, "pane/model"), "POST", change)).json() as Promise<PaneModelChanged>;
+  return updatePaneModel(postJson, machineId, change);
 }
 
 export async function renamePane(paneId: string, label: string, machineId = "local"): Promise<void> {
@@ -1170,7 +1104,7 @@ export type { CreateTabRequest, CreateWorkspaceRequest } from "../../../../packa
 export async function fetchPaneCommands(paneId: string, machineId = "local"): Promise<SlashCommand[]> {
   // a read that never answers would be shared by every later caller for good: it fails at a deadline instead,
   // past the 45 s the server waits for a scan before it answers 503 (apps/host/panes/commands.ts COMMANDS_WAIT_MS)
-  return (await withChatReadDeadline((signal) => getJson<{ commands: SlashCommand[] }>(machinePath(machineId, `pane/commands?pane_id=${encodeURIComponent(paneId)}`), { signal }), 4 * chatReadDeadlineMs(machineId))).commands;
+  return withChatReadDeadline((signal) => paneCommands(getJson, machineId, paneId, signal), 4 * chatReadDeadlineMs(machineId));
 }
 
 export async function fetchAgentCommands(agent: string, cwd: string | null, machineId = "local"): Promise<SlashCommand[]> {

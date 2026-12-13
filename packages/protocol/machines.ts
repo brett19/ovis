@@ -663,6 +663,21 @@ export interface BridgeIdentity {
 export function paneStorageId(machineId: string, paneId: string): string {
   return machineId === LOCAL_MACHINE ? paneId : `remote:${encodeURIComponent(machineId)}:${encodeURIComponent(paneId)}`;
 }
+
+/** The roster and already scoped routes belong to the machine manager, even with a query. */
+export function isMachinePath(path: string): boolean {
+  return /^\/api\/machines(?:[/?#]|$)/.test(path);
+}
+
+/** Web calls use an API suffix. SDK calls can also pass a full /api/ path. */
 export function machinePath(machineId: string, path: string): string {
-  return machineId === LOCAL_MACHINE ? `/api/${path}` : `/api/machines/${encodeURIComponent(machineId)}/${path}`;
+  const apiPath = path.startsWith("/") ? path : `/api/${path}`;
+  if (machineId === LOCAL_MACHINE || !apiPath.startsWith("/api/") || isMachinePath(apiPath)) return apiPath;
+  return `/api/machines/${encodeURIComponent(machineId)}/${apiPath.slice("/api/".length)}`;
+}
+
+/** Browsers name even the local machine. An unscoped SDK socket omits the query. */
+export function wsEventsPath(machineId?: string, surface?: string): string {
+  if (machineId === undefined) return "/ws";
+  return `/ws?machine_id=${encodeURIComponent(machineId)}${surface === undefined ? "" : `&surface=${encodeURIComponent(surface)}`}`;
 }

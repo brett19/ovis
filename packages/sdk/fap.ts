@@ -65,7 +65,7 @@ export function createOvisLink(options: OvisClientOptions): Link {
       if (!isJsonObject(params) || Object.hasOwn(params, "machineId")) {
         return failure("invalid_arguments", "Use this host's session parameters without machineId.", "invalid_params");
       }
-      const input = { ...params };
+      const input = structuredClone(params);
       const stop = new AbortController();
       const abort = () => stop.abort();
       lifetime.signal.addEventListener("abort", abort, { once: true });

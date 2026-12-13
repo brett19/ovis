@@ -67,6 +67,48 @@ it("native SDK sessions use the live pane and withhold a chat submit from a shel
   }
 }, 30_000);
 
+it("observes one pane and rejects a mismatched target without falling back to terminal input", async () => {
+  const stateDir = mkdtempSync(join(tmpdir(), "ovis-native-target-"));
+  const token = crypto.randomUUID();
+  const app = createServer({ port: 0, hostname: "127.0.0.1", stateDir, token, machines: false, tailscaleOwner: null });
+  let workspace: string | undefined;
+  try {
+    await app.statusReady;
+    const client = createNativeClient({ url: `http://127.0.0.1:${app.port}`, token });
+    const agent = await claudePane(client, stateDir);
+    workspace = agent.workspace;
+    const live = client.sessions.get(agent.paneId);
+    let sequence = Date.now() * 1000;
+    const report = (id: string) => herdr.herdrRpc("pane.report_agent_session", {
+      pane_id: live.paneId, source: "herdr:claude", agent: "claude", agent_session_id: id, seq: ++sequence, session_start_source: "resume",
+    });
+    await report(crypto.randomUUID());
+    const signal = AbortSignal.timeout(15_000);
+    await using events = live.events({ signal });
+    const first = await events[Symbol.asyncIterator]().next();
+    expect(first.value).toMatchObject({ kind: "snapshot", pane: { pane_id: agent.paneId }, features: expect.arrayContaining(["session-target"]) });
+    const row = (await client.sessions.list({ signal })).find(s => s.paneId === agent.paneId);
+    if (!row?.target) throw new Error("The selected agent has no target");
+    const marker = crypto.randomUUID();
+    herdr.herdrRpcCountingForTests(true);
+    await report(crypto.randomUUID());
+    const latest = (await client.sessions.list({ signal })).find(s => s.paneId === agent.paneId);
+    if (!latest?.target) throw new Error("The replacement agent has no target");
+    expect(latest.target).not.toEqual(row.target);
+    await expect(live.send(marker, { target: row.target, signal }))
+      .rejects.toMatchObject({ code: "pending_target_changed", retryable: false });
+    const counts = herdr.herdrRpcCounts();
+    expect(PANE_WRITES.filter(method => counts[method] !== undefined)).toEqual([]);
+    await expect(live.send(marker, { target: latest.target, signal })).resolves.toMatchObject({ ok: true });
+    expect(herdr.herdrRpcCounts()["agent.prompt"]).toBe(1);
+  } finally {
+    herdr.herdrRpcCountingForTests(false);
+    await closeTestWorkspaces([workspace]);
+    await app.stop();
+    rmSync(stateDir, { recursive: true, force: true });
+  }
+}, 30_000);
+
 it("refuses a paired watch device's SDK a send, a model change and a resume, and nothing reaches the pane", async () => {
   const stateDir = mkdtempSync(join(tmpdir(), "ovis-native-sessions-watch-"));
   const watchToken = "f".repeat(64);

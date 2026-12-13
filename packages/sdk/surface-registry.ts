@@ -35,6 +35,8 @@ const SESSION_PANE_SCHEMA = {
   additionalProperties: false,
 } as const;
 
+const MODEL_BINDING = { type: "string", minLength: 1, description: "Binding returned by sessions.model for the displayed choices." };
+
 const SESSION_HISTORY_SCHEMA = {
   type: "object",
   properties: {
@@ -128,7 +130,7 @@ export const OVIS_SDK_SURFACE: readonly OvisSurfaceEntry[] = [
     description: "Select a model offered by sessions.model.",
     inputSchema: {
       ...SESSION_PANE_SCHEMA,
-      properties: { ...SESSION_PANE_SCHEMA.properties, model: { type: "string", minLength: 1 } },
+      properties: { ...SESSION_PANE_SCHEMA.properties, binding: MODEL_BINDING, model: { type: "string", minLength: 1 } },
       required: ["paneId", "model"],
     },
   },
@@ -139,7 +141,7 @@ export const OVIS_SDK_SURFACE: readonly OvisSurfaceEntry[] = [
     description: "Select a reasoning effort offered by sessions.model.",
     inputSchema: {
       ...SESSION_PANE_SCHEMA,
-      properties: { ...SESSION_PANE_SCHEMA.properties, effort: { type: "string", minLength: 1 } },
+      properties: { ...SESSION_PANE_SCHEMA.properties, binding: MODEL_BINDING, effort: { type: "string", minLength: 1 } },
       required: ["paneId", "effort"],
     },
   },
@@ -150,7 +152,15 @@ export const OVIS_SDK_SURFACE: readonly OvisSurfaceEntry[] = [
     description: "Submit a message immediately to the agent in an Ovis pane.",
     inputSchema: {
       ...SESSION_PANE_SCHEMA,
-      properties: { ...SESSION_PANE_SCHEMA.properties, message: { type: "string", minLength: 1 } },
+      properties: {
+        ...SESSION_PANE_SCHEMA.properties,
+        message: { type: "string", minLength: 1 },
+        target: {
+          type: "object", description: "Target from sessions.list. Refuse if the pane has changed.",
+          properties: { machineId: { type: "string" }, paneId: { type: "string" }, binding: { type: "string", minLength: 1 } },
+          required: ["machineId", "paneId", "binding"], additionalProperties: false,
+        },
+      },
       required: ["paneId", "message"],
     },
   },

@@ -9,6 +9,7 @@ import { serverIdOfPath } from "../shellMode.ts";
 import { keepRosterFeed } from "../rosterFeed.ts";
 import { RosterLedger } from "../rosterLedger.ts";
 import { machineWithPaneStatus } from "../snapshot.ts";
+import { defaultUrl } from "../socketUrl.ts";
 import { currentSurface } from "../telemetrySurface.ts";
 import { HerdrSocket } from "../ws.ts";
 import type { RelaySocket } from "./channel.ts";
@@ -90,7 +91,7 @@ export function shellOtherPcs({ label, directSocket, directTailnet, account, ope
       // that PC's rows as shown, its pane statuses on them: every roster of the feed goes through `ledger` onto them
       let shown: Machine[] = [];
       const ledger = new RosterLedger();
-      const socket = new HerdrSocket(`${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}/ws?machine_id=${encodeURIComponent(machineId)}&surface=${currentSurface()}`);
+      const socket = new HerdrSocket(defaultUrl(machineId, currentSurface()));
       const stop = keepRosterFeed(socket, transport, {
         ledger,
         opened: () => events.live(true), lost: () => events.live(false), closed: () => events.live(false), polling: events.polling,

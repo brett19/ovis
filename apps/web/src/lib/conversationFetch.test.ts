@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 
-import { ApiError, CONVERSATION_ANSWER_MAX_BYTES, CONVERSATION_ANSWERS_BYTES, CONVERSATION_ANSWERS_KEPT, fetchPaneConversation, fetchPaneTranscript, conversationAnswerBytes, observePaneSessions, paneSessionEvents, paneSessionsMoving, peekPaneConversation, pinPaneConversation, prefetchPaneConversation, PRESS_READ_MS, unpinPaneConversation } from "./api.ts";
+import { ApiError, CONVERSATION_ANSWER_MAX_BYTES, CONVERSATION_ANSWERS_BYTES, CONVERSATION_ANSWERS_KEPT, fetchPaneConversation, fetchPaneTranscript, conversationAnswerBytes, observePaneSessions, paneCommandScope, paneSessionEvents, paneSessionsMoving, peekPaneConversation, pinPaneConversation, prefetchPaneConversation, PRESS_READ_MS, unpinPaneConversation } from "./api.ts";
 import { ConversationRefresh } from "./conversationRefresh.ts";
 import { withChatReadDeadline } from "./chatReadDeadline.ts";
 import { forgetWaitingSends, settleWaitingSends, waitingBaseline, waitingKey } from "./sentWaiting.ts";
@@ -23,6 +23,31 @@ function named(machine: string, sessions: Record<string, string | null>): void {
 }
 
 describe("conversation polling", () => {
+  it("invalidates cached conversation and command data on a terminal or source change confined to one PC", async () => {
+    const session = { agent: "claude", kind: "id", source: "first-store", value: "same-id" };
+    const pane = { pane_id: "reused", agent: "claude", agent_session: session, terminal_id: "original" };
+    const observe = (id: string) => observePaneSessions([{ id, snapshot: { herdr_lifetime: "same", panes: [pane] } }]);
+    globalThis.fetch = (async (_url: string) => Response.json({ source: "claude-transcript", cursor: null, turns: [] }, { headers: { etag: '"page"' } })) as typeof fetch;
+    try {
+      observe("local");
+      observe("pc2");
+      const other = await fetchPaneConversation("reused", "pc2");
+      await fetchPaneConversation("reused");
+      const scope = paneCommandScope("reused", "local");
+      pane.terminal_id = "other";
+      observe("local");
+      expect(peekPaneConversation("reused")).toBeUndefined();
+      expect(paneCommandScope("reused", "local")).not.toBe(scope);
+      await fetchPaneConversation("reused");
+      session.source = "second-store";
+      observe("local");
+      expect(peekPaneConversation("reused")).toBeUndefined();
+      expect(peekPaneConversation("reused", "pc2")).toBe(other);
+    } finally {
+      observePaneSessions([{ id: "pc2", snapshot: { panes: [] } }]);
+    }
+  });
+
   it("echoes displayed history, retains it on a retryable read, and forgets it on a rejected history", async () => {
     const requests: { history: string | null; etag: string | null }[] = [];
     let status = 200;
