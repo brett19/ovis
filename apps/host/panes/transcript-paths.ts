@@ -27,7 +27,7 @@ import type { PiBranchSelection } from "../../../packages/protocol/pi-ask-bridge
 import { cmdTranscriptPath } from "../agents/cmd/cmd.ts";
 import { primeTranscriptPath } from "../agents/prime/prime.ts";
 import { defaultDevinDbPath } from "../agents/devin/devin.ts";
-import { resolveGrokStore } from "../agents/grok/grok-store.ts";
+import { resolveGrokSession } from "../agents/grok/grok-store.ts";
 import { AgyUnavailable, agyCatalogOffThread } from "../agents/agy/agy.ts";
 import { resolveAgyStore, sameAgyStore, type AgyStore } from "../agents/agy/agy-store.ts";
 import { MuseLogUnreadable, resolveMuseSession } from "../agents/muse/muse-store.ts";
@@ -47,7 +47,7 @@ import { DevinLockMissing, devinLockProof, devinSessionForPane, isDevinProcess, 
 import { userHome } from "../../../packages/protocol/user-home.ts";
 import { writtenSessions, remember, rememberPaneRead, noteBinding, forgets, forgottenSince, type CommandTranscript, commandTranscripts } from "./transcript-state.ts";
 import { windowStart, chunkDigests, sameOverlap } from "./transcript-stream.ts";
-import { SESSION_ID, claudeTranscriptPath } from "./transcript-claude.ts";
+import { SESSION_ID, claudeTranscriptPath } from "../agents/claude/transcript-claude.ts";
 
 /** The session the hook of a Copilot Ovis started in a pane last told it runs, with the process that told it (the approval hub's). */
 let toldSession: (paneId: string, kind: string) => ToldSession | null = () => null;
@@ -522,7 +522,8 @@ export type ResolvedTranscript =
     omoFile?: string;
     claudeFile?: string;
     codexFile?: string; kimiOwner?: string; letta?: { store: string; agent: string; conversation: string } } & (
-    | { source: Exclude<StreamSource, "copilot-transcript"> }
+    | { source: Exclude<StreamSource, "copilot-transcript" | "grok-transcript"> }
+    | { source: "grok-transcript"; grokDatabase?: string }
     | ({ source: "copilot-transcript" } & CopilotTranscriptBinding)
   ))
   | { source: "opencode-transcript"; path: string; session: string }
@@ -591,9 +592,9 @@ export async function resolveTranscript(pane: HerdrPane, cwd: string, codexHome?
     if (agent === "kiro") return { source: "kiro-transcript", ...await resolveKiroTranscript(known) };
     if (agent === "copilot") return { source: "copilot-transcript", ...await copilotTranscriptPath(pane, panes ?? [pane]) };
     if (agent === "grok") {
-      const found = await resolveGrokStore(pane, grokHome);
+      const found = await resolveGrokSession(pane, grokHome);
       if (!found) throw new ConversationUnavailable("no_session_path");
-      return { source: "grok-transcript", path: found };
+      return { source: "grok-transcript", path: found.path, ...(found.grokDatabase ? { grokDatabase: found.grokDatabase } : {}) };
     }
     if (agent === "muse") {
       const path = await resolveMuseSession(pane, museData, known).catch((error: unknown) => {

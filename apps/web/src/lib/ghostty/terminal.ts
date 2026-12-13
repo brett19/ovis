@@ -176,7 +176,8 @@ export class GhosttyTerminal {
     releaseHold: () => { try { this.vt?.releaseHold(); } catch (error) { this.fail(error); } },
     parse: (data, callback) => this.parseWrite(data, callback),
   });
-  private decoder = new TextDecoder();
+  private decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+  private mayHavePartialUtf8 = false;
   private readonly stream = hookedStream(this.parser, (text) => this.vt?.write(text));
   private readonly pictures = itermPictureWriter(
     () => this.pictureSwitch.limits,
@@ -398,6 +399,8 @@ export class GhosttyTerminal {
       scrollLines: (lines) => this.scrollLines(lines),
       scrollOnUserInput: () => this.scrollToBottom(),
       secretUp: () => this.options.secretUp?.() ?? false,
+      // folded rows (terminalFold.ts) mark a container of the screen and hide these rows (PaneTerminal.css)
+      rowsShown: () => screen.closest("[data-folded]") === null,
       predictionOpen: () => this.predictionOpen(),
       predictiveEcho: () => this.options.predictiveEcho?.() ?? "off",
       requestFrame: () => this.schedule(),
@@ -590,7 +593,8 @@ export class GhosttyTerminal {
     this.host?.removeAttribute("data-renderer-fallback");
     this.paintViewport();
     this.stream.reset();
-    this.decoder = new TextDecoder();
+    this.decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+    this.mayHavePartialUtf8 = false;
     this.pictures.reset();
     this.selection?.clearSelection();
     this.fromBottom = 0;
@@ -619,7 +623,7 @@ export class GhosttyTerminal {
     if (this.failed !== null) { callback?.(); return; }
     this.frames.pace.wrote(typeof data === "string" ? data.length : data.byteLength);
     // a picture conversion past its deadline is skipped (itermPictureWriter.ts), so a frame is told parsed only once it is
-    this.pictures.write(data, (part, picture) => this.parse(part, picture), () => {
+    const done = (): void => {
       try {
         if (this.failed === null) this.afterWrite();
       } catch (error) {
@@ -627,7 +631,13 @@ export class GhosttyTerminal {
       } finally {
         callback?.();
       }
-    });
+    };
+    if (typeof data !== "string" && !this.escPending && !this.mayHavePartialUtf8 && this.stream.idle() && this.pictures.idle()) {
+      let written = false;
+      try { written = this.vt?.tryWriteAscii(data, this.parser) ?? false; } catch (error) { this.fail(error); }
+      if (written || this.failed !== null) return done();
+    }
+    this.pictures.write(data, (part, picture) => this.parse(part, picture), done);
   }
 
   /**
@@ -670,7 +680,12 @@ export class GhosttyTerminal {
   private parse(part: string | Uint8Array, picture: boolean): void {
     if (!this.vt || this.failed !== null) return;
     try {
-      const text = typeof part === "string" ? part : this.decoder.decode(part, { stream: true });
+      let text: string;
+      if (typeof part === "string") text = part;
+      else {
+        text = this.decoder.decode(part, { stream: true });
+        if (part.length > 0) this.mayHavePartialUtf8 = part[part.length - 1]! >= 0x80;
+      }
       if ((this.escPending && text.startsWith("c")) || text.includes("\x1bc")) this.resets++;
       if (text.length > 0) this.escPending = text.endsWith("\x1b");
       if (!picture) { this.stream(text); return; }
@@ -689,7 +704,8 @@ export class GhosttyTerminal {
     this.resets++;
     this.escPending = false;
     this.stream.reset();
-    this.decoder = new TextDecoder();
+    this.decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+    this.mayHavePartialUtf8 = false;
     this.pictures.reset();
     this.selection?.clearSelection();
     this.inputLayer?.reset();
@@ -825,6 +841,9 @@ export class GhosttyTerminal {
 
   /** a key that left for the pane (terminalTyping.ts); `predictable`: plain typing that may be drawn ahead of its echo */
   predictTyped(data: string, predictable: boolean): void { this.inputLayer?.predictTyped(data, predictable); }
+
+  /** a guess waits to be judged (terminalInput/predict.ts): an input frame outside typing needs a frame to erase it */
+  predictionPending(): boolean { return this.inputLayer?.predictionPending() ?? false; }
 
   /** a new attach: typing drawn ahead of its echo goes, and the next key waits for its echo */
   dropPredictions(): void {
@@ -1022,7 +1041,7 @@ export class GhosttyTerminal {
         shiftNativeSelection(this.selectionLayer, this.drawnSelectionKey, this.subRow);
         if (changed) {
           this.linkifier?.refresh();
-          if (hadOutput || this.fromBottom === 0) this.inputLayer?.drawn();
+          if (hadOutput || this.fromBottom === 0) this.inputLayer?.drawn(hadOutput);
           this.host?.dispatchEvent(new Event(GHOSTTY_DREW_EVENT));
         }
         this.onRenderEmitter.fire({ start: 0, end: this.rows - 1 });
@@ -1047,7 +1066,7 @@ export class GhosttyTerminal {
       if (changed) {
         // a row a link was read from may have been written over: the link under the pointer is read again, once a frame
         this.linkifier?.refresh();
-        this.inputLayer?.drawn();
+        this.inputLayer?.drawn(hadOutput);
         this.host?.dispatchEvent(new Event(GHOSTTY_DREW_EVENT));
       }
       this.onRenderEmitter.fire({ start: 0, end: this.rows - 1 });

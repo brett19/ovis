@@ -2,6 +2,7 @@
  * The desktop page's composer of scripts/ui-regression.ts's main part, run from it in the order it was: alerts, the
  * pending protocol and held input, IME commits, attachments and their paths. `a` is what the main part's start left.
  */
+import { CLAUDE_RECORDER } from "./claude-recorder.ts";
 import assert from "node:assert/strict";
 import { mkdirSync, copyFileSync, chmodSync, writeFileSync, existsSync, readFileSync, truncateSync } from "node:fs";
 import { join } from "node:path";
@@ -198,8 +199,10 @@ export async function uiComposerFlow(m: UiShared, s: UiSetup, a: UiMainA) {
     const pendingLog = join(root, "pending-input.jsonl");
     const pendingScreen = join(root, "pending-screen.txt"); writeFileSync(pendingScreen, "");
     const pendingScript = join(root, "pending-agent.cjs");
-    writeFileSync(pendingScript, `const fs=require("node:fs");const log=process.argv[2],screen=process.argv[3];process.stdin.setRawMode(true);process.stdin.resume();process.stdout.write("\\x1b[?2004h\\n› Message\\n",()=>fs.writeFileSync(log,""));process.stdin.on("data",c=>{if(c.includes(3))process.exit(0);fs.appendFileSync(log,JSON.stringify(c.toString("utf8"))+"\\n");});let shown="";setInterval(()=>{const next=fs.readFileSync(screen,"utf8");if(next!==shown){shown=next;process.stdout.write("\\x1b[2J\\x1b[H"+next);}},20);`);
-    await herdrRpc("pane.send_text", { pane_id: pendingPane, text: `'${pendingProgram}' '${pendingScript}' '${pendingLog}' '${pendingScreen}'\n` });
+    writeFileSync(pendingScript, `${CLAUDE_RECORDER}
+recordClaudeSession();
+const fs=require("node:fs");const log=process.argv[2],screen=process.argv[3];process.stdin.setRawMode(true);process.stdin.resume();process.stdout.write("\\x1b[?2004h\\n› Message\\n",()=>fs.writeFileSync(log,""));process.stdin.on("data",c=>{if(c.includes(3))process.exit(0);if(c.includes(13))fs.writeFileSync(screen,"");fs.appendFileSync(log,JSON.stringify(c.toString("utf8"))+"\\n");});let shown="";setInterval(()=>{const next=fs.readFileSync(screen,"utf8");if(next!==shown){shown=next;process.stdout.write("\\x1b[2J\\x1b[H"+next);}},20);`);
+    await herdrRpc("pane.send_text", { pane_id: pendingPane, text: `env CLAUDE_CONFIG_DIR='${pendingCwd}' '${pendingProgram}' '${pendingScript}' '${pendingLog}' '${pendingScreen}'\n` });
     await until(() => existsSync(pendingLog), "pending byte recorder started");
     const pendingBytes = () => readFileSync(pendingLog, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as string).join("");
     const reportPending = (state: string) => herdrRpc("pane.report_agent", { pane_id: pendingPane, source: "manual", agent: "claude", state });
@@ -246,7 +249,7 @@ export async function uiComposerFlow(m: UiShared, s: UiSetup, a: UiMainA) {
     await composer.fill("a draft while the agent works");
     assert.equal(await page.getByRole("button", { name: "Stop agent", exact: true }).count(), 0);
     await composer.press("Escape");
-    await until(() => pendingBytes() === `\u001b[200~${queuedTexts[0]}\u001b[201~\r\u001b`, "Escape with a draft stops the working agent");
+    await until(() => inputs.at(-1)?.stop === true && pendingBytes() === `\u001b[200~${queuedTexts[0]}\u001b[201~\r\u001b`, "Escape with a draft sends a Stop frame and reaches the working agent");
     assert.deepEqual(inputs.at(-1), { type: "input", pane_id: pendingPane, text: "\u001b", stop: true }, "the composer's Stop goes out as a Stop");
     assert.equal(await composer.inputValue(), "a draft while the agent works", "Escape leaves the draft in the box");
     await composer.fill("");
@@ -289,7 +292,8 @@ export async function uiComposerFlow(m: UiShared, s: UiSetup, a: UiMainA) {
     console.log("PASS Send queues server-owned input, explicit Send now delivers once, and a reload brings proven copies back held without sending them");
 
     await page.locator(`.pane-select[title^="${paneA} —"]`).click();
-    const report = (state: string) => herdrRpc("pane.report_agent", { pane_id: paneA, source: "manual", agent: "claude", state });
+    // A legacy, targetless queue can be recovered on a labelled shell, but never in a Claude conversation.
+    const report = (state: string) => herdrRpc("pane.report_agent", { pane_id: paneA, source: "manual", agent: "pi", state });
     await report("working");
     await page.evaluate(({ pane, texts }) => {
       localStorage.setItem(`ovis:queue:${pane}`, JSON.stringify({ version: 1, messages: texts.map((text, index) => ({ id: `legacy-browser-${index}`, text })) }));
@@ -769,7 +773,7 @@ export async function uiComposerFlow(m: UiShared, s: UiSetup, a: UiMainA) {
     assert.deepEqual(limitedUploads, Array(99).fill(paneB), "only the files within the limit are uploaded");
     page.off("request", onUpload);
     page.off("response", onUploadAnswer);
-    return { setPageHidden, selectPane, pendingPane, reportPending, pendingRows, pendingScreen, pendingWorkspace };
+    return { setPageHidden, selectPane, pendingPane, reportPending, pendingRows, pendingScreen, pendingWorkspace, pendingBytes };
   }
 }
 
