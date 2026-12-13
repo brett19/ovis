@@ -1,11 +1,15 @@
 import { afterEach, expect, it, mock, spyOn } from "bun:test";
 import { stripVTControlCharacters } from "node:util";
+import classic49 from "../fixtures/hermes-input/classic-49.json";
+import classic100 from "../fixtures/hermes-input/classic-100.json";
+import modern49 from "../fixtures/hermes-input/modern-49.json";
+import modern100 from "../fixtures/hermes-input/modern-100.json";
 import * as herdr from "../herdr/client.ts";
 import { freeHermesInput } from "./composer.ts";
 
 afterEach(() => mock.restore());
 
-const hint = "type to steer this turn · Tab queues it for after";
+const hint = "msg=interrupt · /queue · /bg · /steer · Ctrl+C cancel";
 const italic = `\u001b[3m${hint}\u001b[0m`;
 
 // Hermes 0.23.6 hides the lower rule and the ❯ while working on a narrow terminal.
@@ -24,8 +28,8 @@ function working(prompt: string, input: string, frame: string): string {
   ].join("\n");
 }
 
-function read(before: string, colors: string, live: string, scrolled = false) {
-  spyOn(herdr, "paneScrollInfo").mockResolvedValue(scrolled ? { offset_from_bottom: 3, max_offset_from_bottom: 20, viewport_rows: 6 } : null);
+function read(before: string, colors: string, live: string, offset: number | null = null) {
+  spyOn(herdr, "paneScrollInfo").mockResolvedValue(offset === null ? null : { offset_from_bottom: offset, max_offset_from_bottom: 20, viewport_rows: 6 });
   let detection = before;
   spyOn(herdr, "paneRead").mockImplementation(async ({ source }) => {
     const text = source === "visible" ? colors : detection;
@@ -34,6 +38,53 @@ function read(before: string, colors: string, live: string, scrolled = false) {
   });
   return freeHermesInput("p");
 }
+
+for (const [layout, panels] of Object.entries({ modern49, modern100, classic49, classic100 })) {
+  it(`accepts the recorded ${layout} idle input below a Hermes answer`, async () => {
+    const colors = panels.idle.join("\n");
+    const plain = stripVTControlCharacters(colors);
+    await expect(read(plain, colors, plain)).resolves.toBe(plain);
+  });
+
+  it(`accepts only the italic hint across two recorded ${layout} redraws`, async () => {
+    const colors = panels.busy.join("\n");
+    const before = stripVTControlCharacters(colors);
+    const live = stripVTControlCharacters(panels["busy-next"].join("\n"));
+    expect(live).not.toBe(before);
+    await expect(read(before, colors, live)).resolves.toBe(live);
+    await expect(read(before, before, live)).rejects.toMatchObject({ code: "input_draft" });
+  });
+
+  for (const state of ["idle-draft", "busy-draft"] as const) {
+    it(`protects a pasted divider and bare prompt in the recorded ${layout} ${state}`, async () => {
+      const captured = panels[state].join("\n");
+      const divider = "─".repeat(layout.endsWith("49") ? 49 : 100);
+      for (const tail of ["──────────\n☤", "──────────\n❯", `${divider}\n❯`, ` ☤ fixture-model · 20s\n${divider}\n❯`]) {
+        const colors = captured.replace("──────────\n☤", tail);
+        expect(colors).toContain(tail);
+        const plain = stripVTControlCharacters(colors);
+        await expect(read(plain, colors, plain)).rejects.toMatchObject({ code: "input_draft" });
+      }
+    });
+  }
+}
+
+for (const [width, panels] of Object.entries({ 49: modern49, 100: modern100 })) {
+  it(`refuses a modern ${width}-column idle prompt under a working spinner`, async () => {
+    const rows = [...panels.idle];
+    const top = rows.length - (width === "49" ? 3 : 4);
+    rows[top] = panels.busy[top]!;
+    const colors = rows.join("\n");
+    const plain = stripVTControlCharacters(colors);
+    await expect(read(plain, colors, plain)).rejects.toMatchObject({ code: "input_draft" });
+  });
+}
+
+it.each(["busy-attachment", "busy-attached-draft"] as const)("refuses the recorded input with an image badge (%s)", async (state) => {
+  const colors = classic49[state].join("\n");
+  const plain = stripVTControlCharacters(colors);
+  await expect(read(plain, colors, plain)).rejects.toMatchObject({ code: "input_draft" });
+});
 
 it.each(["☤", "☤ ❯"])("allows the working Hermes %s hint while the spinner advances", async (prompt) => {
   const live = working(prompt, hint, "⠴");
@@ -53,7 +104,7 @@ it("refuses a draft typed after the colored read", async () => {
 it("refuses the hint from a scrolled viewport", async () => {
   const colors = working("☤", italic, "⠴");
   const plain = stripVTControlCharacters(colors);
-  await expect(read(plain, colors, plain, true)).rejects.toMatchObject({ code: "input_draft" });
+  await expect(read(plain, colors, plain, 3)).rejects.toMatchObject({ code: "input_draft" });
 });
 
 it("refuses a composer that changed before the colored read", async () => {
@@ -73,10 +124,10 @@ it.each(["☤", "☤ ❯"])("keeps a divider and arrow in a multiline %s draft",
   }
 });
 
-it("refuses colors from a different screen height", async () => {
+it.each([null, 0])("refuses colors from a different screen height at scroll offset %s", async (offset) => {
   const colors = working("☤", italic, "⠴");
   const plain = stripVTControlCharacters(colors);
-  await expect(read(plain, `older output\n${colors}`, plain)).rejects.toMatchObject({ code: "input_draft" });
+  await expect(read(plain, `older output\n${colors}`, plain, offset)).rejects.toMatchObject({ code: "input_draft" });
 });
 
 it("does not take a background color for an italic working hint", async () => {
