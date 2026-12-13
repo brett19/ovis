@@ -45,7 +45,7 @@ type PiTranscriptOptions = {
   environOf?: (pid: number) => readonly string[] | null;
   argvOf?: (pid: number) => readonly string[] | null;
   processesAfter?: () => Promise<readonly PiProcess[] | null>;
-  /** Pending send: require a live branch and scope the returned identity to that navigation. */
+  /** Pending send: recheck a live extension after the foreground check. */
   confirmExtensionSession?: boolean;
   home?: string;
 };
@@ -327,7 +327,8 @@ export async function piTranscriptPath(
   }
   const bridge = piProcesses.length === 1 ? await piForegroundBridge(paneId, undefined, { ...options, processes: piProcesses }) : null;
   const live = bridge && await extensionSession(bridge, options.confirmExtensionSession === true);
-  if ((bridge && !live) || (options.confirmExtensionSession && !live?.selection)) return null;
+  if (bridge && (!live || (options.confirmExtensionSession && !live.selection))) return null;
+  if (options.confirmExtensionSession && live && !absent && live.path !== session.value) return null;
   const reported = live?.path ?? (absent ? null : session.value);
   if (reported === null) return null;
 
@@ -365,11 +366,7 @@ export async function piTranscriptPath(
   const agentDir = named === UNREAD ? bridgeAgentDirOwning(matches[0]!) : named;
   if (authorized !== null) {
     if (authorized.size === 0n) return null;
-    // Ordinary file readers need exact dev:ino. The pending writer compares an opaque
-    // pin before paste and Enter; /tree invalidates it without changing either number.
-    const identity = options.confirmExtensionSession && live?.selection
-      ? JSON.stringify([authorized.identity, live.selection.generation]) : authorized.identity;
-    return { path: authorized.path, agentDir, identity, ...(live?.selection ? { selection: live.selection } : {}) };
+    return { path: authorized.path, agentDir, identity: authorized.identity, ...(live?.selection ? { selection: live.selection } : {}) };
   }
   if (live?.selection) return null;
   const unwritten = unwrittenSession(reported, matches[0]!);

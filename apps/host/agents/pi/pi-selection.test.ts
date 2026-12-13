@@ -35,9 +35,10 @@ function fixture() {
   const processes = [{ pid: 42, argv: ["pi"] }];
   const agent = { agent: "pi", agent_status: "idle", pane_id: "p", terminal_id: "t", tab_id: "tab",
     workspace_id: "w", focused: true, revision: 1 } as const;
-  const resolve = (after = () => {}) => piTranscriptPath("p", undefined, {
-    agent, processes, environOf: () => [`PI_CODING_AGENT_DIR=${profile}`], confirmExtensionSession: true,
-    processesAfter: async () => { after(); return processes; },
+  const resolve = (after?: () => void, reported?: string) => piTranscriptPath("p", undefined, {
+    agent: { ...agent, agent_session: reported ? { agent: "pi", source: "herdr:pi", kind: "path", value: reported } : null },
+    processes, environOf: () => [`PI_CODING_AGENT_DIR=${profile}`], confirmExtensionSession: true,
+    processesAfter: async () => { after?.(); return processes; },
   });
   const start = (branch: readonly unknown[], file = path) => bridge.start({ hasUI: true,
     sessionManager: { getSessionFile: () => file, getBranch: () => branch } });
@@ -67,6 +68,16 @@ unix("setup entries alone are not a conversation", async () => {
 
 unix("without the extension, a session in the same store does not select a conversation", async () => {
   expect(await fixture().resolve()).toBeNull();
+});
+
+unix("a native report pins the file but cannot override a live branch or a conflicting fork", async () => {
+  const f = fixture();
+  expect(await f.resolve(undefined, f.path)).toMatchObject({ path: f.path });
+  await f.start([prompt, left]);
+  expect(await f.resolve(undefined, f.path)).toMatchObject({ path: f.path, selection: { leaf: "left" } });
+  expect(await f.resolve(undefined, `${f.path}.other.jsonl`)).toBeNull();
+  await f.start([]);
+  expect(await f.resolve(undefined, f.path)).toBeNull();
 });
 
 unix("rejects a late answer when the same file switched branches during the foreground check", async () => {
@@ -103,16 +114,19 @@ unix("the pre-write pin survives an append but not navigation back to the same e
   const pin = async () => {
     const found = await f.resolve();
     if (!found || !("path" in found)) throw new Error("Expected a confirmed Pi branch");
-    return found.identity;
+    if (!found.selection) throw new Error("Missing navigation evidence");
+    return { file: found.identity, generation: found.selection.generation };
   };
   const original = await pin();
   const next = record("next", "left", "user");
   appendFileSync(f.path, line(next));
   branch.push(next);
-  expect(await pin()).toBe(original);
+  expect(await pin()).toEqual(original);
   await f.start([prompt, right]);
   await f.start(branch);
-  expect(await pin()).not.toBe(original);
+  const returned = await pin();
+  expect(returned.file).toBe(original.file);
+  expect(returned.generation).not.toBe(original.generation);
 });
 
 unix("Chat follows a tree move without a write and ignores a late append to the other branch", async () => {

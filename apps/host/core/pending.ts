@@ -353,10 +353,11 @@ export function createPendingDelivery({ options, clients, attachments, sight, se
   const piSession = async (paneId: string): Promise<PendingIdentity["piSession"]> => {
     const found = await piTranscriptPath(paneId, undefined, { confirmExtensionSession: true }).catch(() => null);
     if (found === null) return undefined;
-    return "unwritten" in found ? { path: found.unwritten.path, fileIdentity: null } : { path: found.path, fileIdentity: found.identity };
+    return "unwritten" in found ? { path: found.unwritten.path, fileIdentity: null }
+      : { path: found.path, fileIdentity: found.identity, selection: found.selection?.generation };
   };
   async function pinPiSession(paneId: string, identity: PendingIdentity): Promise<typeof PI_SESSION_UNKNOWN | undefined> {
-    if (identity.agent !== "pi" || identity.session !== null || identity.piSession !== undefined) return undefined;
+    if (identity.agent !== "pi" || identity.piSession !== undefined) return undefined;
     const pi = await piSession(paneId);
     if (pi === undefined) return PI_SESSION_UNKNOWN;
     identity.piSession = pi;
@@ -670,7 +671,7 @@ export function createPendingDelivery({ options, clients, attachments, sight, se
     const pi = pinned?.piSession;
     if (pinned !== null && pi !== undefined) {
       const now = await piSession(paneId);
-      if (now?.path !== pi.path || (pi.fileIdentity !== null && now.fileIdentity !== pi.fileIdentity)) {
+      if (now?.path !== pi.path || now.selection !== pi.selection || (pi.fileIdentity !== null && now.fileIdentity !== pi.fileIdentity)) {
         throw new HerdrError(TARGET_CHANGED.code, TARGET_CHANGED.message);
       }
       // The extension lookup can yield while the foreground changes. Keep the screen read last.
@@ -695,7 +696,7 @@ export function createPendingDelivery({ options, clients, attachments, sight, se
     const unknown = (): boolean => identity?.claudeSession != null && current.claudeSession == null;
     if (unknown()) ({ pane, identity: current, processes, held: holder, recognized } = await currentIdentity(paneId, identity?.processPid ?? null));
     const lost = unknown();
-    const lostPi = identity?.agent === "pi" && identity.piSession === undefined && identity.session !== null && current.session === null;
+    const lostPi = identity?.agent === "pi" && identity.session !== null && current.session === null;
     if (identity && (!samePendingIdentity(identity, current) || lost || lostPi)) {
       throw new HerdrError(TARGET_CHANGED.code, TARGET_CHANGED.message);
     }
