@@ -1,35 +1,52 @@
-import { ANSI_RE } from "../../dialogs/shared.ts";
+import { ANSI_RE, findLastIndex, SOLID_RULE_RE } from "../../dialogs/shared.ts";
 
 const plainRow = (row: string): string => row.replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, "").replace(ANSI_RE, "");
 
-/** The screen's bottom-most row with a `❯`: Hermes' input, below every message it echoes. */
-function hermesInputRow(screen: string): string | null {
+const BUSY_PROMPT = /^☤(?: |$)/;
+
+/** Hermes 0.23.6's classic CLI drops the ❯ and the lower rule below 64 columns while it works.
+ * The status bar also has a ☤, above the upper rule. A ❯ typed after the compact prompt is a draft. */
+function hermesInputRow(screen: string) {
   const rows = screen.split(/\r?\n/);
-  for (let index = rows.length - 1; index >= 0; index--) if (plainRow(rows[index]!).includes("❯")) return rows[index]!;
-  return null;
+  const lines = rows.map(plainRow);
+  const bottom = findLastIndex(lines, (line) => line.trim() !== "");
+  const top = findLastIndex(lines, (line, index) => index < bottom && SOLID_RULE_RE.test(line.trim()));
+  const prompt = top + 1;
+  if (top >= 0 && BUSY_PROMPT.test(lines[prompt]!)) {
+    const wide = prompt === bottom - 1 && SOLID_RULE_RE.test(lines[bottom]!.trim());
+    if (prompt !== bottom && !wide) return null;
+    const plain = lines[prompt]!;
+    const after = wide && /^☤ ❯(?: |$)/.test(plain) ? 2 : 0;
+    return { row: rows[prompt]!, plain, after, working: true, top };
+  }
+  const index = findLastIndex(lines, (line) => line.includes("❯") || BUSY_PROMPT.test(line));
+  if (index < 0 || BUSY_PROMPT.test(lines[index]!)) return null;
+  return { row: rows[index]!, plain: lines[index]!, after: lines[index]!.indexOf("❯"), working: false, top: 0 };
+}
+
+/** Compare the whole working input from its upper rule down, preserving the screen height.
+ * Hermes redraws its spinner and status bar above that rule between the text and ANSI reads. */
+export function hermesInputScreen(screen: string): string {
+  const input = hermesInputRow(screen);
+  return input?.working ? screen.split(/\r?\n/).fill("", 0, input.top).join("\n") : screen;
 }
 
 /**
- * Whether Hermes' input is not known to be empty, so that a paste would join what is there and the
- * Enter send both as one message (measured on Hermes 0.21.5, classic CLI and TUI). The input is the
- * bottom-most `❯` row, empty when nothing follows the `❯`. Hermes' own hint there is not a draft:
- * the classic CLI draws its placeholder italic (its skin's `placeholder: "{dim} italic"`), and the TUI
- * starts its hint with a synthetic cursor, a cell with a background color (ui-tui textInput.tsx
- * `hintCursorCell`); typed text has neither.
+ * A paste would join a draft and Enter would send both as one message. The classic CLI draws its
+ * placeholder italic. The TUI starts its hint with a synthetic cursor, a cell with a background
+ * color (ui-tui textInput.tsx hintCursorCell). Typed text has neither.
  */
 export function hermesInputDraft(live: string, colors: string | null): boolean {
-  const row = hermesInputRow(live);
-  if (row === null) return true;
-  const plain = plainRow(row);
-  // the row's first `❯` is the prompt: one after it is typed text
-  if (plain.slice(plain.indexOf("❯") + 1).replace(/\u00a0/g, " ").trim() === "") return false;
-  const shown = colors === null ? null : hermesInputRow(colors);
-  if (shown === null || plainRow(shown).trimEnd() !== plain.trimEnd()) return true;
-  const after = plainRow(shown).indexOf("❯");
+  const input = hermesInputRow(live);
+  if (input === null) return true;
+  const { plain, after, working } = input;
+  if (plain.slice(after + 1).trim() === "") return false;
+  const colored = colors === null ? null : hermesInputRow(colors);
+  if (colored === null || colored.after !== after || colored.plain.trimEnd() !== plain.trimEnd()) return true;
+  const shown = colored.row;
   let column = 0;
   let italic = false;
   let background = false;
-  // the first character after the `❯` decides: a TUI hint's cursor chip, or typed (not italic) text
   let decided: boolean | null = null;
   const visit = (text: string): void => {
     for (const character of text) {
@@ -37,7 +54,7 @@ export function hermesInputDraft(live: string, colors: string | null): boolean {
       column += character.length;
       if (decided !== null) return;
       if (at <= after || character.trim() === "" || character === "\u00a0") continue;
-      if (background) { decided = false; return; }
+      if (background && !working) { decided = false; return; }
       if (!italic) { decided = true; return; }
     }
   };
