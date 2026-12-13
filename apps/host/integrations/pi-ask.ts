@@ -254,7 +254,11 @@ export function createPiAskBridge(options: PiAskBridgeOptions): PiAskBridge {
     // checked in the same turn as the emit below: pi-ask reopens a call's form under the same flowId,
     // and an answer read for one form must never reach the next
     const flow = flows.get(flowId);
-    if (!flow || submitting.has(flow) || flow.createdAt !== body["createdAt"] || sessionFile() !== body["sessionFile"]) {
+    const branch = branchState();
+    if (!flow || submitting.has(flow) || flow.createdAt !== body["createdAt"] || sessionFile() !== body["sessionFile"]
+      || (body["generation"] !== undefined && (body["generation"] !== generation || !branch.selection
+        || !flow.toolCallId || !branch.openCalls?.includes(flow.toolCallId)))
+      || (body["generation"] === undefined && flow.toolCallId && branch.selection)) {
       return { status: 200, reply: { ok: false, error: "flow_not_found", message: "Ask flow is not active." } };
     }
     const requestId = `herdr-web-ui-${randomUUID()}`;

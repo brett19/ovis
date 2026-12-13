@@ -10,6 +10,7 @@ import * as pi from "../agents/pi/pi.ts";
 import * as client from "../herdr/client.ts";
 import { createPiAskBridge } from "../integrations/pi-ask.ts";
 import { paneConversation, toolOutput } from "../panes/conversation.ts";
+import { conversationImage } from "../panes/transcript-images.ts";
 import * as birth from "../platform/process-start.ts";
 import { connectionData, type Client } from "./connections.ts";
 import { createPendingDelivery } from "./pending.ts";
@@ -152,12 +153,18 @@ unix("Chat expanded tool output follows the selected leaf", async () => {
   const call = { type: "message", id: "call", parentId: "A", message: { role: "assistant", stopReason: "toolUse",
     content: [{ type: "toolCall", id: "read1", name: "read", arguments: { path: "demo" } }] } };
   const result = { type: "message", id: "result", parentId: "call", message: {
-    role: "toolResult", toolCallId: "read1", toolName: "read", content: [{ type: "text", text: "selected output" }],
+    role: "toolResult", toolCallId: "read1", toolName: "read", content: [
+      { type: "text", text: "selected output" }, { type: "image", mimeType: "image/png", data: "iVBORw0KGgoAAAAN" },
+    ],
   } };
   appendFileSync(f.path, [call, result, message("other", "B", "assistant")].map(line).join(""));
   await f.select(f.a, call, result);
   await paneConversation("p");
   expect(await toolOutput("p", "read1")).toBe("selected output");
+  expect((await conversationImage("p", "pi:read1:0"))?.mediaType).toBe("image/png");
+  await f.select(f.b);
+  expect(await toolOutput("p", "read1")).toBeNull();
+  expect(await conversationImage("p", "pi:read1:0")).toBeNull();
 });
 
 unix("A-B-A and replay of identical started event invalidates the old Pi card", async () => {
@@ -184,4 +191,16 @@ unix("A-B-A and replay of identical started event invalidates the old Pi card", 
   const reply = await answerPiAskUser("p", card, { pane_id: "p", prompt_id: card.id, option_index: 0 }, new AbortController().signal);
   expect(sent).toEqual([]);
   expect(reply.response.status).toBe(409);
+  // The switch could also occur after the host's rebind but before the socket receives the request.
+  const submit = async (generation: string) => (await fetch("http://localhost/v1/submit", {
+    unix: bound.socket, method: "POST", body: JSON.stringify({
+      flowId: started.flowId, createdAt: started.createdAt, sessionFile: bound.sessionFile, generation, response: { kind: "cancel" },
+    }),
+  })).json();
+  expect(await submit(bound.generation)).toMatchObject({ ok: false, error: "flow_not_found" });
+  expect(sent).toEqual([]);
+  const current = await pi.piTranscriptPath("p");
+  if (!current || !("path" in current) || !current.selection) throw new Error("Missing live selection");
+  expect(await submit(current.selection.generation)).toEqual({ ok: true });
+  expect(sent).toEqual([{ kind: "cancel" }]);
 });

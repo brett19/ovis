@@ -344,7 +344,10 @@ export function createPendingDelivery({ options, clients, attachments, sight, se
     const found = await piTranscriptPath(paneId).catch(() => null);
     if (found === null) return null;
     const path = "unwritten" in found ? found.unwritten.path : found.path;
-    if (!("unwritten" in found)) return capturePiDeliveryAnchorRetrying(path);
+    if (!("unwritten" in found)) {
+      const anchor = await capturePiDeliveryAnchorRetrying(path);
+      return anchor && found.selection ? { ...anchor, ...found.selection } : anchor;
+    }
     // Pi 1.3 names a prospective file `<UTC timestamp>_<session UUID>.jsonl`; its header
     // carries only that UUID. Anything outside the exact contract is confirmation-unavailable.
     const expected = piUnwrittenHeaderId(path);
@@ -422,7 +425,8 @@ export function createPendingDelivery({ options, clients, attachments, sight, se
       let matching = same.filter((item) => activePiReceipt(paneId, item) && path === item.anchor.path);
       failPi(paneId, same.filter((item) => !matching.includes(item)));
       if (matching.length === 0 || "unwritten" in found) return;
-      const candidates = matching.map((item) => ({ id: item.message.id, text: item.match, template: item.template, anchor: item.anchor }));
+      const { selection } = found;
+      const candidates = matching.map((item) => ({ id: item.message.id, text: item.match, template: item.template, anchor: item.anchor, selection }));
       const entries = piConsumed.get(paneId) ?? new Set<string>();
       piConsumed.set(paneId, entries);
       let result = matchPiDeliveries(path, candidates, entries);
@@ -430,6 +434,11 @@ export function createPendingDelivery({ options, clients, attachments, sight, se
       // snapshot, briefly and boundedly; absence of a matching user record is never polled.
       for (let attempt = 0; result.retry && attempt < 4; attempt++) {
         await new Promise((resolve) => setTimeout(resolve, 25));
+        if (selection) {
+          const fresh = await piTranscriptPath(paneId);
+          if (!fresh || !("path" in fresh) || fresh.path !== path || fresh.selection?.generation !== selection.generation
+            || fresh.selection.leaf !== selection.leaf) return;
+        }
         matching = matching.filter((item) => activePiReceipt(paneId, item));
         if (matching.length === 0) return;
         result = matchPiDeliveries(path, candidates.filter((candidate) => matching.some((item) => item.message.id === candidate.id)), entries);
@@ -660,8 +669,14 @@ export function createPendingDelivery({ options, clients, attachments, sight, se
     const birth = await processStartedAtAsync(pinned.processPid);
     if (!samePendingIdentity(pinned, { ...pinned, processBirth: birth })) throw new HerdrError(TARGET_CHANGED.code, TARGET_CHANGED.message);
   }
+  async function requirePiTarget(paneId: string, pi: NonNullable<PendingIdentity["piSession"]>): Promise<void> {
+    const now = await piSession(paneId);
+    if (now?.path !== pi.path || now.selection !== pi.selection || (pi.fileIdentity !== null && now.fileIdentity !== pi.fileIdentity)) {
+      throw new HerdrError(TARGET_CHANGED.code, TARGET_CHANGED.message);
+    }
+  }
   /**
-   * The screen once more, right before a write and after every other check: a masked prompt that came up while those were
+   * The screen once more, right before a write: a masked prompt that came up while the other checks were
    * awaited gets no paste and no Enter, and neither does a screen of Codex's own (a list, a field, a pager), which herdr
    * reports as Codex at rest. Then the bound process's start again, which costs no herdr call: one that took
    * its PID during this read is not written to. herdr cannot compare and write in one step, so what changes during the
@@ -670,11 +685,7 @@ export function createPendingDelivery({ options, clients, attachments, sight, se
   async function noMaskedPrompt(paneId: string, cols: number | undefined, pinned: PendingIdentity | null): Promise<void> {
     const pi = pinned?.piSession;
     if (pinned !== null && pi !== undefined) {
-      const now = await piSession(paneId);
-      if (now?.path !== pi.path || now.selection !== pi.selection || (pi.fileIdentity !== null && now.fileIdentity !== pi.fileIdentity)) {
-        throw new HerdrError(TARGET_CHANGED.code, TARGET_CHANGED.message);
-      }
-      // The extension lookup can yield while the foreground changes. Keep the screen read last.
+      await requirePiTarget(paneId, pi);
       await stillInFront(paneId, pinned.processPid, pinned);
     }
     const screen = (await paneRead({ paneId, source: "detection", format: "text" })).text;
@@ -685,6 +696,8 @@ export function createPendingDelivery({ options, clients, attachments, sight, se
     if (own !== null) throw own;
     if (pinned?.agent && agentPickerWaits(pinned.agent, screen)) throw agentPickerRefusal();
     await sameStart(pinned);
+    // /tree can leave and return to the same leaf during either read without changing the PID.
+    if (pi?.selection !== undefined) await requirePiTarget(paneId, pi);
   }
   async function pendingContext(owner: Client, paneId: string, lease: PendingLease, identity?: PendingIdentity, pasted = false, agentOnly = false, acceptWaitingCard = false): Promise<PendingContextRead> {
     authorizePending(owner, paneId, lease);

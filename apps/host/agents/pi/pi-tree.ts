@@ -188,10 +188,10 @@ export function piBranchSegments(path: string, size: number, leafId?: string): T
   return segments;
 }
 
-export function* piBranchRecordRanges(path: string, size: number): Generator<{ line: string; start: number; end: number }> {
+export function* piBranchRecordRanges(path: string, size: number, leaf?: string): Generator<{ line: string; start: number; end: number }> {
   let branch: TranscriptSegment[] | null, index: PiIndex | null;
   // another file than the one the read is bound to holds no records of it
-  try { branch = piBranchSegments(path, size); index = piEntryIndex(path); } catch { return; }
+  try { branch = piBranchSegments(path, size, leaf); index = piEntryIndex(path); } catch { return; }
   if (!branch || !index || (index.entries.at(-1)?.end ?? 0) > size) return;
   let fd: number;
   try { fd = openBound(path); } catch { return; }
@@ -212,8 +212,8 @@ export function* piBranchRecordRanges(path: string, size: number): Generator<{ l
   } finally { closeSync(fd); }
 }
 
-export function* piBranchRecords(path: string, size: number): Generator<string> {
-  for (const item of piBranchRecordRanges(path, size)) yield item.line;
+export function* piBranchRecords(path: string, size: number, leaf?: string): Generator<string> {
+  for (const item of piBranchRecordRanges(path, size, leaf)) yield item.line;
 }
 
 /** Test/diagnostic summary: metadata estimates only; never session contents. */

@@ -47,6 +47,8 @@ type PiTranscriptOptions = {
   processesAfter?: () => Promise<readonly PiProcess[] | null>;
   /** Pending send: recheck a live extension after the foreground check. */
   confirmExtensionSession?: boolean;
+  /** A file-only legacy bridge cannot identify the branch for Chat. */
+  requireBranch?: boolean;
   home?: string;
 };
 
@@ -130,15 +132,13 @@ export async function bridgeState(socket: string, signal?: AbortSignal): Promise
 async function extensionSession(pi: PiForegroundBridge, confirm: boolean) {
   const state = await bridgeState(pi.socket);
   if (state?.pid !== pi.pid || typeof state.sessionFile !== "string" || !state.sessionFile.trim()) return null;
-  const { selection } = state;
+  if (!await pi.still()) return null;
+  const again = await bridgeState(pi.socket);
+  if (again?.pid !== pi.pid || again.sessionFile !== state.sessionFile) return null;
+  const { selection } = again;
   if (selection !== undefined && (!selection || typeof selection.leaf !== "string" || !selection.leaf.trim()
     || selection.leaf.length > 256 || typeof selection.generation !== "string" || !/^\S{1,128}$/.test(selection.generation))) return null;
-  if (!await pi.still()) return null;
-  if (confirm) {
-    const again = await bridgeState(pi.socket);
-    if (again?.pid !== pi.pid || again.sessionFile !== state.sessionFile || again.selection === null
-      || again.selection?.generation !== selection?.generation || again.selection?.leaf !== selection?.leaf) return null;
-  }
+  if (confirm && (selection?.generation !== state.selection?.generation || selection?.leaf !== state.selection?.leaf)) return null;
   return { path: state.sessionFile, selection };
 }
 
@@ -327,7 +327,7 @@ export async function piTranscriptPath(
   }
   const bridge = piProcesses.length === 1 ? await piForegroundBridge(paneId, undefined, { ...options, processes: piProcesses }) : null;
   const live = bridge && await extensionSession(bridge, options.confirmExtensionSession === true);
-  if (bridge && (!live || (options.confirmExtensionSession && !live.selection))) return null;
+  if (bridge && (!live || ((options.confirmExtensionSession || options.requireBranch) && !live.selection))) return null;
   if (options.confirmExtensionSession && live && !absent && live.path !== session.value) return null;
   const reported = live?.path ?? (absent ? null : session.value);
   if (reported === null) return null;

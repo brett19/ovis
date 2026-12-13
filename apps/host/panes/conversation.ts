@@ -52,7 +52,7 @@ import { lettaToolOutputOffThread } from "../agents/letta/letta.ts";
 import { lettaLocalSettings } from "../agents/letta/letta-store.ts";
 import { kimiToolOutput } from "../agents/kimi/kimi.ts";
 import { windowsTableWatermark } from "../platform/windows-processes.ts";
-import { piBranchRecords, piBranchSegments } from "../agents/pi/pi-tree.ts";
+import { piBranchRecords } from "../agents/pi/pi-tree.ts";
 import { copilotOffsetOutput, copilotOutput } from "../agents/copilot/copilot.ts";
 import { openCopilotFile } from "../agents/copilot/copilot-store.ts";
 import type { ToldMode } from "../approvals/hub.ts";
@@ -164,9 +164,15 @@ async function bottomViewport(paneId: string): Promise<string> {
   return after?.offset_from_bottom === 0 && after.max_offset_from_bottom === before.max_offset_from_bottom ? text : "";
 }
 
+class PiBranchMoved extends ConversationReadPending {}
+
 /** Read-only, same-user files only. The notes hc typed into the pane read as notices (withHcNotes). */
 export async function paneConversation(...args: Parameters<typeof readPaneConversation>): Promise<RecognizedConversation> {
-  const conversation = await readPaneConversation(...args);
+  const conversation = await readPaneConversation(...args).catch((error: unknown) => {
+    // Restart once from a fresh snapshot. A second switch stays pending, never returning the old page.
+    if (error instanceof PiBranchMoved) return readPaneConversation(...args);
+    throw error;
+  });
   return { ...conversation, turns: withHcNotes(conversation.turns) };
 }
 
@@ -401,9 +407,11 @@ async function readPaneConversation(paneId: string, codexHome?: string, page: Co
       throw error;
     }
     if (fresh.source !== transcript.source || fresh.path !== transcript.path || !live()) throw new ConversationUnavailable("no_session_id");
-    if (transcript.source === "pi-transcript" && fresh.source === "pi-transcript" &&
-      (fresh.piFile !== transcript.piFile || fresh.piSelection?.generation !== transcript.piSelection?.generation
-        || fresh.piSelection?.leaf !== transcript.piSelection?.leaf)) throw new ConversationReadPending();
+    if (transcript.source === "pi-transcript" && fresh.source === "pi-transcript") {
+      if (fresh.piFile !== transcript.piFile || !!fresh.piSelection !== !!transcript.piSelection) throw new ConversationReadPending();
+      if (fresh.piSelection?.generation !== transcript.piSelection?.generation
+        || fresh.piSelection?.leaf !== transcript.piSelection?.leaf) throw new PiBranchMoved();
+    }
     if (transcript.source === "kimi-transcript" && fresh.source === "kimi-transcript" && transcript.kimiOwner !== fresh.kimiOwner) {
       throw new ConversationUnavailable("no_session_id");
     }
@@ -530,7 +538,7 @@ export async function toolOutput(paneId: string, ref: string, codexHome?: string
       if (!nativeRef.includes("@")) return null;
     }
     return transcript.source === "agy-transcript" || transcript.source === "letta-transcript" ? null
-      : transcriptToolOutput(transcript.source, transcript.path, nativeRef, transcript.codexHome ?? codexHome);
+      : transcriptToolOutput(transcript.source, transcript.path, nativeRef, transcript.codexHome ?? codexHome, transcript.piSelection?.leaf);
   };
   let output: string | null;
   if (resolved.source === "copilot-transcript" || resolved.source === "omo-transcript") {
@@ -580,7 +588,7 @@ export async function toolOutput(paneId: string, ref: string, codexHome?: string
   return live() ? output : null;
 }
 
-export function transcriptToolOutput(source: Exclude<StreamSource, "agy-transcript" | "letta-transcript">, path: string, ref: string, codexHome?: string): string | null {
+export function transcriptToolOutput(source: Exclude<StreamSource, "agy-transcript" | "letta-transcript">, path: string, ref: string, codexHome?: string, piLeaf?: string): string | null {
   if (!TOOL_REF.test(ref) && !(source === "copilot-transcript" && /^[A-Za-z0-9_:.-]{1,128}@[0-9a-z]+@[0-9a-z]+@[0-9a-f]{32}$/.test(ref))) return null;
   if (source === "codex-transcript") {
     let segments: ReturnType<typeof codexHistorySegments>;
@@ -607,7 +615,7 @@ export function transcriptToolOutput(source: Exclude<StreamSource, "agy-transcri
     const output = readAuthorized(path, () => museToolOutput(path, ref));
     return output !== null && output.length > TOOL_OUTPUT_MAX ? `${output.slice(0, TOOL_OUTPUT_MAX)}\n… trimmed` : output;
   }
-  if (source === "pi-transcript" || source === "cmd-transcript") return piToolOutput(path, ref);
+  if (source === "pi-transcript" || source === "cmd-transcript") return piToolOutput(path, ref, piLeaf);
   if (source === "kimi-transcript") return readAuthorized(path, () => kimiToolOutput(path, ref, TOOL_OUTPUT_MAX));
   if (source === "omo-transcript") {
     try {
@@ -672,14 +680,12 @@ export function transcriptToolOutput(source: Exclude<StreamSource, "agy-transcri
  * file whole would answer a ref from a branch a /tree abandoned, whose output the chat
  * never showed, so the branch is read the way the conversation is.
  */
-function piToolOutput(path: string, ref: string): string | null {
+function piToolOutput(path: string, ref: string, leaf?: string): string | null {
   let size: number;
-  let branch: ReturnType<typeof piBranchSegments>;
-  try { size = statSync(path).size; branch = piBranchSegments(path, size); } catch { return null; }
-  if (branch === null) return null;
+  try { size = statSync(path).size; } catch { return null; }
   const needle = JSON.stringify(ref);
   let output: string | null = null;
-  for (const line of piBranchRecords(path, size)) {
+  for (const line of piBranchRecords(path, size, leaf)) {
     if (line.includes("context_clear")) {
       let entry: unknown;
       try { entry = JSON.parse(line); } catch { continue; }

@@ -155,6 +155,8 @@ export type PiAskResponse =
 
 export interface PiAskSubmitRequest {
   flowId: string;
+  /** Navigation that displayed this card, including returns to the same tool call. */
+  generation: string;
   /** The form the card was read from: pi-ask reopens a call's form under the same flowId. */
   createdAt: number;
   sessionFile: string;

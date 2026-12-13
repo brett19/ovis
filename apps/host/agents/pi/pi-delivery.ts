@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { openSync, closeSync, readSync, statSync, fstatSync } from "node:fs";
 import { posix, win32 } from "node:path";
+import type { PiBranchSelection } from "../../../../packages/protocol/pi-ask-bridge.ts";
 
 import { MAX_PI_ENTRY_BYTES, MAX_PI_INDEX_ENTRIES } from "./pi-tree.ts";
 import { skillPromptMessage } from "../common/skill-activity.ts";
@@ -11,6 +12,7 @@ export interface PiDeliveryAnchor {
   file: string | null;
   session: string | null;
   leaf: string | null;
+  generation?: string;
   size: number;
   prefix: string;
   /** Wall-clock time of this capture, taken before Ovis pressed Enter. Pi stamps a user message
@@ -24,6 +26,7 @@ export interface PiDeliveryCandidate {
   text: string;
   template?: boolean;
   anchor: PiDeliveryAnchor;
+  selection?: PiBranchSelection | undefined;
 }
 
 export type PiReceiptReservation<Owner extends object> = { readonly owner: Owner; active: boolean };
@@ -303,7 +306,7 @@ export function matchPiDeliveries(path: string, receipts: readonly PiDeliveryCan
     let afterMatched = -1;
     for (const [index, candidate] of candidates.entries()) {
       const { anchor } = candidate;
-      if (anchor.path !== path || anchor.file !== null && anchor.file !== file || anchor.session !== session
+      if (anchor.generation !== candidate.selection?.generation || anchor.path !== path || anchor.file !== null && anchor.file !== file || anchor.session !== session
         || size < anchor.size || tailAt(fd, anchor.size) !== anchor.prefix) {
         changed.push(candidate.id); continue;
       }
@@ -311,7 +314,14 @@ export function matchPiDeliveries(path: string, receipts: readonly PiDeliveryCan
       updates.set(anchor, state);
       const byId = new Map(state.entries.map((entry) => [entry.id, entry]));
       const chain: BranchEntry[] = [], seen = new Set<string>();
-      let next = state.entries.at(-1), parent = anchor.leaf;
+      // A sibling may append after the selected turn. Only a file-only receipt uses the disk tail.
+      const leaf = candidate.selection?.leaf;
+      let next = leaf === undefined ? state.entries.at(-1) : leaf === anchor.leaf ? undefined : byId.get(leaf);
+      if (leaf !== undefined && leaf !== anchor.leaf && !next) return { consumed: [], changed: [], retry: true };
+      if (leaf !== undefined && (byId.size !== state.entries.length || (anchor.leaf !== null && byId.has(anchor.leaf)))) {
+        changed.push(candidate.id); continue;
+      }
+      let parent = anchor.leaf;
       while (next) {
         if (seen.has(next.id)) throw new Error("Cyclic Pi branch");
         seen.add(next.id); chain.push(next); parent = next.parent;
