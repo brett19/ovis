@@ -76,6 +76,13 @@ try {
   const created = await fetch(`${base}/api/workspace/create`, { method: "POST", headers, body: JSON.stringify({ cwd: home, label: "herdr-web-ui-test-bundle-smoke" }) });
   assert.equal(created.status, 200, await created.clone().text());
   const paneId = (await created.json() as { pane_id: string }).pane_id;
+  // Exercise the compiled worker on a directory outside Git before the terminal checks.
+  const sample = "ovis-bundle-fixture.txt";
+  writeFileSync(join(home, sample), "isolated file worker probe\n");
+  const listing = await fetch(`${base}/api/pane/files?${new URLSearchParams({ pane_id: paneId, q: sample })}`, { headers });
+  assert.equal(listing.status, 200, await listing.clone().text());
+  assert.ok(((await listing.json()) as { files: string[] }).files.includes(sample));
+  console.log("Remote bundle file worker passed");
   const frames: { type: string; pane_id?: string; data?: string; fixed?: boolean; code?: string; message?: string }[] = [];
   const ws = new WebSocket(`ws://127.0.0.1:${adapter.port}/ws`, { headers } as never);
   ws.onmessage = (event) => { frames.push(JSON.parse(String(event.data))); };

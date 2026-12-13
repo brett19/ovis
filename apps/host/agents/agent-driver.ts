@@ -13,7 +13,7 @@ import { ompApprovals } from "../approvals/omp.ts";
 import { piApprovals } from "../approvals/pi.ts";
 import { answerServed, questionClosed, withServedAsk } from "./codex/codex-question.ts";
 import { boundCopilotQuestion, dialogs, ownDialogs, recordedApproval, type PromptDriver } from "./agent-prompt.ts";
-import { AGENT_SOURCES, type AgentCommandSource, type CommandAgent } from "../skills/index.ts";
+import { commandSource, type AgentCommandSource, type CommandAgent } from "../skills/index.ts";
 import { cliProbe, codexProbe, type ModelProbe } from "./agent-model-probe.ts";
 import { codexModel, socketModel, type ModelHost } from "./agent-model.ts";
 import { pageReaders, streamReaders, type StreamReader } from "./agent-transcript.ts";
@@ -163,7 +163,7 @@ const drivers = {
 
 const registrations: Readonly<Record<string, Registration>> = drivers;
 const registered = new Map<string, AgentDriver>(Object.entries(registrations).map(([agent, driver]) => [agent, {
-  launch: {}, ...driver, source: AGENT_SOURCES[agent], readVersion: versionReader(agent),
+  launch: {}, ...driver, get source() { return commandSource(agent); }, readVersion: versionReader(agent),
 }]));
 
 export function agentDriver<K extends keyof typeof drivers>(agent: K): AgentDriver & (typeof drivers)[K];
@@ -172,8 +172,7 @@ export function agentDriver(agent: string | null | undefined): AgentDriver {
   const driver = agent ? registered.get(agent) : undefined;
   if (driver) return driver;
   // An extra catalog source may list commands. It can never opt itself into native execution.
-  const source = agent && Object.hasOwn(AGENT_SOURCES, agent) ? AGENT_SOURCES[agent] : undefined;
-  return { source, launch: {}, readVersion: undefined };
+  return { source: commandSource(agent), launch: {}, readVersion: undefined };
 }
 
 /** For the hub and drift checks. A driver supplies its hook exactly once. */
