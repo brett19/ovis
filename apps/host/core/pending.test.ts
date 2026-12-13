@@ -37,7 +37,9 @@ await mock.module("../herdr/client.ts", () => ({
   },
   paneSendText: async (...args: Parameters<typeof paneSendText>) => {
     if (paths.has(args[0])) {
-      piWrites.push(args[1].replace(/^\u001b\[200~|\u001b\[201~$/g, ""));
+      const open = "\u001b[200~", close = "\u001b[201~";
+      if (!args[1].startsWith(open) || !args[1].endsWith(close)) throw new Error("Expected a bracketed Pi paste");
+      piWrites.push(args[1].slice(open.length, -close.length));
       return;
     }
     if (!processes.has(args[0])) return paneSendText(...args);
