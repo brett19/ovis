@@ -58,7 +58,7 @@ export function createCore({ options, shellAgents, devices, preferences, usage, 
 }) {
   const sidecar = typeof options.sidecar === "function" ? options.sidecar() : options.sidecar ?? (options.terminalAttach === undefined ? sidecarAvailable() : options.terminalAttach !== false);
   const sessions = new SessionManager(options.herdrIdentity);
-  const agents = new AgentController(options, shellAgents);
+  const agents = new AgentController(options, sessions, shellAgents);
   const { terminalAttach, terminalAttachKnown } = sessions.attachSupport(options.terminalAttach, sidecar);
   const retryFor = options.attachRetryForMs ?? ATTACH_RETRY_FOR_MS;
   const heldRetry = options.attachHeldRetryMs ?? ATTACH_HELD_RETRY_MS;
@@ -75,7 +75,7 @@ export function createCore({ options, shellAgents, devices, preferences, usage, 
   const { serialize, settleAfterTyping, lastTyped, typedInto, personTyped, inputFrames } = createInputLane({ TYPED_SETTLE_MS, KEY_SETTLE_MS, clients, sight, poke, terminalAttach, terminalAttachKnown, captureLifetime: sessions.captureLifetime, mayType: (client) => mayType(client), authorizeSocket: (client) => authorizeSocket(client) });
 
   const { pending, holdPending, holdPendingPane, movePendingPane, drainPending, pendingFrames, queueFirstMessage, askFirstMessage,
-    attached, closeConnection, reconcilePiDeliveries, reconcileCodexDeliveries } = agents.delivery(sessions, {
+    attached, closeConnection, reconcilePiDeliveries, reconcileCodexDeliveries } = agents.delivery({
     clients, attachments, sight, serialize, lastTyped, typedInto, terminalAttach,
     authorizeSocket: client => authorizeSocket(client),
     deliverySnapshot: () => status.deliverySnapshot(),

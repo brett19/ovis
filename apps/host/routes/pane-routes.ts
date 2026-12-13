@@ -1,5 +1,5 @@
 /** The dispatcher in index.ts runs the access gate first. */
-import { AgentController, type AgentStores, SessionManager } from "../core/index.ts";
+import { AgentController, type AgentStores, type PaneInput } from "../core/index.ts";
 import type { AgentRenameRequest, PaneDirection, PaneMoved, PaneResized, PaneSplit, PaneSwapped, PaneZoomed, ReadFormat, ReadSource } from "../../../packages/protocol/protocol.ts";
 import { paneDocuments, paneFiles } from "../services/files/files.ts";
 import { FILE_POLICY } from "../services/files/file-view.ts";
@@ -13,15 +13,12 @@ import { PANE_SUMMARY_DEADLINE_MS, PANE_SUMMARY_KEEP_MS, PANE_SUMMARY_MAX_IDS, P
 import { searchConversationPages } from "../panes/conversation-search.ts";
 import { OPENCODE_TOOL_REF } from "../agents/opencode/opencode.ts";
 import { DevinHistoryChanged } from "../agents/devin/devin.ts";
-import { HerdrError, integrationList, layoutSetSplitRatio, paneClear, paneFind, paneFocus, paneGet, paneMoveBeside, paneProcessInfo, paneRead, paneRename, paneResize, paneScroll, paneScrollInfo, paneSelectionRead, paneSplit, paneSwap, paneSwapWith, paneZoom } from "../herdr/client.ts";
-import { admitted, ovisWriter, sendKeys, sendText } from "../terminal/input-ledger.ts";
-import { plainPosixShell } from "../platform/shell-quote.ts";
+import { HerdrError, integrationList, layoutSetSplitRatio, paneClear, paneFind, paneFocus, paneGet, paneMoveBeside, paneRead, paneRename, paneResize, paneScroll, paneScrollInfo, paneSelectionRead, paneSplit, paneSwap, paneSwapWith, paneZoom } from "../herdr/client.ts";
 import { paneContext } from "../agents/common/pane-context.ts";
 import { capabilities } from "../runtime/capabilities.ts";
 import { ompScreenContext } from "../agents/omp/omp-status.ts";
 import { PasteImageError, readImageBody, savePaneImage } from "../services/files/paste.ts";
 import { CLAUDE_REWIND_OPEN_MESSAGE } from "../dialogs/claude.ts";
-import { claudeRewindOpen } from "../agents/claude/claude-input.ts";
 import { expandedDirectory } from "../services/files/directories.ts";
 import { ConversationDiagnostics } from "../panes/conversation-diagnostics.ts";
 import type { ApprovalHub } from "../approvals/hub.ts";
@@ -62,7 +59,7 @@ async function paneReason(paneId: string, reason: ReturnType<typeof unavailableR
   }
 }
 
-export type PaneStores = AgentStores & { approvals?: Pick<ApprovalHub, "contextOf">; serialize?: <T>(paneId: string, task: () => Promise<T>) => Promise<T>; settleAfterTyping?: (paneId: string) => Promise<void>; personTyped?: (paneId: string) => void };
+export type PaneStores = AgentStores & PaneInput & { approvals?: Pick<ApprovalHub, "contextOf"> };
 
 /** the sides herdr's pane.swap and pane.resize take, and a move's side of its target; anything else is refused before the RPC, which would answer invalid_request */
 const isPaneDirection = (value: unknown): value is PaneDirection => value === "left" || value === "right" || value === "up" || value === "down";
@@ -78,9 +75,8 @@ function pagePromptsOf(raw: string | null): number | undefined {
   return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : undefined;
 }
 
-export async function handlePaneRequest(request: Request, url: URL, pathname: string, options: PaneStores, host?: { agents: AgentController; sessions: SessionManager }): Promise<Response | null> {
+export async function handlePaneRequest(request: Request, url: URL, pathname: string, options: PaneStores, agents = new AgentController(options)): Promise<Response | null> {
 
-  const agents = host?.agents ?? new AgentController(options);
   if (pathname === "/api/pane/rename") {
     setRequestRoute(pathname);
     if (request.method !== "POST") return badRequest("method_not_allowed", "use POST");
@@ -430,51 +426,18 @@ export async function handlePaneRequest(request: Request, url: URL, pathname: st
     if (payload instanceof Response) return payload;
     if (typeof payload.pane_id !== "string" || !payload.pane_id.trim()) return badRequest("missing_pane_id", "pane_id is required");
     const paneId = payload.pane_id;
-    const serialize = options.serialize ?? (<T>(_paneId: string, task: () => Promise<T>) => task());
-    const personTyped = options.personTyped;
-    if (pathname === "/api/pane/input") {
-      if (typeof payload.text !== "string") return badRequest("missing_text", "text is required");
-      const text = payload.text;
-      try {
-        return await serialize(paneId, async () => {
-          await options.settleAfterTyping?.(paneId);
-          // the looks the text rests on run once the pane's write gate admitted it, held until it is typed: a typing
-          // lease's holder could open a dialog or start a program meanwhile (apps/host/terminal/input-ledger.ts)
-          let front: string[] | undefined;
-          return await admitted(paneId, ovisWriter("http"), async () => {
-            // text over Claude Code's rewind dialog would land in a Summarize row's add-context field
-            // (core/composer.ts); keys still go, so Esc can close it
-            const { agent } = await paneContext(paneId).catch(() => ({ agent: null }));
-            if (agent === "claude" && claudeRewindOpen((await paneRead({ paneId, source: "detection", format: "text" })).text)) {
-              return conflictResponse("rewind_dialog_open", CLAUDE_REWIND_OPEN_MESSAGE);
-            }
-            // a line typed into a shell ends with the Enter a person presses (CR), as Ovis's own start lines do
-            // (shell-agents.ts): herdr-core holds a send for up to a minute while a typed line has no CR, Ctrl+C or Ctrl+U,
-            // so one ended with LF, which the shell runs all the same, would hold the chat of the agent it started (#5525).
-            // Only a plain POSIX shell known to be in front: anything else (an agent, one behind ssh, a pane not read)
-            // keeps its bytes, as LF is Ctrl+J there, a new line in an agent's box
-            front = agent === null ? (await paneProcessInfo(paneId).catch(() => null))?.foreground_processes?.[0]?.argv ?? undefined : undefined;
-            return undefined;
-          }, async () => {
-            // pending's omp start guard counts typing before the first key lands
-            if (text) personTyped?.(paneId);
-            await sendText(ovisWriter("http"), paneId, front !== undefined && plainPosixShell(front) ? text.replace(/\r?\n/g, "\r") : text);
-            return jsonResponse({ ok: true });
-          });
-        });
-      } catch (error) {
-        return errorResponse(error);
-      }
-    }
-    if (!Array.isArray(payload.keys) || !payload.keys.every((key) => typeof key === "string")) return badRequest("missing_keys", "keys must be an array");
-    const keys = payload.keys;
     try {
-      return await serialize(paneId, async () => {
-        await options.settleAfterTyping?.(paneId);
-        if (keys.length) personTyped?.(paneId);
-        await sendKeys(ovisWriter("http"), paneId, keys);
-        return jsonResponse({ ok: true });
-      });
+      if (pathname === "/api/pane/input") {
+        if (typeof payload.text !== "string") return badRequest("missing_text", "text is required");
+        const refusal = await agents.send(paneId, { text: payload.text }, options);
+        if (refusal === "rewind_dialog_open") return conflictResponse(refusal, CLAUDE_REWIND_OPEN_MESSAGE);
+      } else {
+        const keys = payload.keys;
+        if (!Array.isArray(keys) || !keys.every(key => typeof key === "string")) return badRequest("missing_keys", "keys must be an array");
+        if (keys.length === 1 && keys[0] === "ctrl+c") await agents.interrupt(paneId, options);
+        else await agents.send(paneId, { keys }, options);
+      }
+      return jsonResponse({ ok: true });
     } catch (error) {
       return errorResponse(error);
     }
@@ -489,7 +452,7 @@ export async function handlePaneRequest(request: Request, url: URL, pathname: st
     try {
       // herdr emits pane.closed -> the collector broadcasts session-changed, so
       // every client refetches and the pane leaves sidebars on its own
-      await (host?.sessions ?? new SessionManager()).close({ paneId: payload.pane_id });
+      await agents.sessions.close({ paneId: payload.pane_id });
       return jsonResponse({ ok: true });
     } catch (error) {
       return errorResponse(error);

@@ -1,12 +1,13 @@
 import { AGENT_LABELS } from "../../../packages/hc/agent-identity.ts";
 import type { AgentKind } from "../../../packages/protocol/agents.ts";
-import type { CreateWorkspaceRequest, PendingMessage, WorkspaceCreated } from "../../../packages/protocol/protocol.ts";
+import type { CreateWorkspaceRequest, PendingMessage, SessionResumeRequest, WorkspaceCreated } from "../../../packages/protocol/protocol.ts";
+import { claudeRewindOpen } from "../agents/claude/claude-input.ts";
 import { agentDriver } from "../agents/agent-driver.ts";
 import { mergeCatalogSources } from "../agents/common/catalog-sources.ts";
 import { paneContext, resolveAgent } from "../agents/common/pane-context.ts";
 import { openCodeFlagVersion, openCodeInstalledVersion } from "../agents/opencode/opencode-service.ts";
 import { SHELL_AGENTS, type ShellAgentLocator } from "../agents/shell-agents.ts";
-import { agentManifests, agentRename, HerdrError } from "../herdr/client.ts";
+import { agentManifests, agentRename, HerdrError, paneProcessInfo, paneRead } from "../herdr/client.ts";
 import { hcMachine } from "../herdr-core/runtime.ts";
 import { requestFault } from "../herdr/worded-errors.ts";
 import { paneControl, terminalModelReason, type PaneLane } from "../pane-models/pane-control.ts";
@@ -20,11 +21,13 @@ import { confirmClaudeModelSwitch, handlePromptRequest } from "../panes/prompt.t
 import type { PromptRequestOptions } from "../panes/prompt-read.ts";
 import type { ResumeLock } from "../panes/session-resume.ts";
 import { paneProcessRoots, paneTranscript } from "../panes/transcript-paths.ts";
+import { plainPosixShell } from "../platform/shell-quote.ts";
 import { capabilities } from "../runtime/capabilities.ts";
-import { ovisWriter, promptAgent } from "../terminal/input-ledger.ts";
+import { admitted, ovisWriter, promptAgent, sendKeys, sendText } from "../terminal/input-ledger.ts";
 import { createSubmitText } from "./composer.ts";
 import { createPendingDelivery } from "./pending.ts";
-import type { NewPane, SessionManager } from "./session-manager.ts";
+import { readHistory, resumeHistory, type HistoryQuery, type StoreOptions } from "./session-history.ts";
+import { type NewPane, SessionManager } from "./session-manager.ts";
 
 export type AgentLaunch = NonNullable<CreateWorkspaceRequest["agent"]>;
 export interface AgentStores {
@@ -48,6 +51,12 @@ type Interaction = Required<Pick<PromptRequestOptions, "approvals" | "openCodeSt
   onAnswering?: NonNullable<PromptRequestOptions["onAnswering"]>;
 };
 
+export interface PaneInput {
+  serialize?: PaneLane;
+  settleAfterTyping?: (paneId: string) => Promise<void>;
+  personTyped?: (paneId: string) => void;
+}
+
 interface FirstMessage {
   text: string;
   requester: string | null;
@@ -57,14 +66,14 @@ interface FirstMessage {
 
 /** Agent operations for this host. Resolve the occupant for each operation and leave writes in their existing gates. */
 export class AgentController {
-  constructor(private readonly stores: AgentStores & Composer["options"] & Pending["options"], private readonly shellAgents?: ShellAgentLocator) {}
+  constructor(private readonly stores: AgentStores & Composer["options"] & Pending["options"], readonly sessions = new SessionManager(), private readonly shellAgents?: ShellAgentLocator) {}
 
   /** Both paths use one pane lane and runtime. The queue must read delivery status, without the display's cards. */
-  delivery(sessions: SessionManager, { deliverySnapshot, ...input }: Delivery): ReturnType<typeof createPendingDelivery> {
-    const submitText = createSubmitText({ ...input, options: this.stores, currentLifetime: sessions.currentHerdrLifetime });
+  delivery({ deliverySnapshot, ...input }: Delivery): ReturnType<typeof createPendingDelivery> {
+    const submitText = createSubmitText({ ...input, options: this.stores, currentLifetime: this.sessions.currentHerdrLifetime });
     return createPendingDelivery({
       ...input, options: this.stores, submitText,
-      clientSnapshot: deliverySnapshot, captureLifetime: sessions.captureLifetime,
+      clientSnapshot: deliverySnapshot, captureLifetime: this.sessions.captureLifetime,
     });
   }
 
@@ -99,11 +108,11 @@ export class AgentController {
   }
 
   /** Track the requesting page before making the pane. The launch may take a minute and the page can leave meanwhile. */
-  async open(sessions: SessionManager, target: NewPane, agent?: AgentLaunch, first?: FirstMessage): Promise<WorkspaceCreated> {
+  async open(target: NewPane, agent?: AgentLaunch, first?: FirstMessage): Promise<WorkspaceCreated> {
     const asked = agent && first ? first.ask(first.requester) : null;
     try {
-      const current = sessions.captureLifetime();
-      const created = await sessions.create(target);
+      const current = this.sessions.captureLifetime();
+      const created = await this.sessions.create(target);
       if (!agent) return { ...created, agent_started: false };
       const paneId = created.pane_id;
       asked?.at(paneId);
@@ -126,6 +135,14 @@ export class AgentController {
     } finally {
       asked?.end();
     }
+  }
+
+  history(query: HistoryQuery, options: StoreOptions) {
+    return readHistory(query, options);
+  }
+
+  resume(target: SessionResumeRequest, options: StoreOptions, late: () => boolean) {
+    return resumeHistory(this, target, options, late);
   }
 
   transcript(paneId: string) {
@@ -169,6 +186,43 @@ export class AgentController {
         (id, label, card) => confirmClaudeModelSwitch({ paneId: id, label, card, signal }, prompt)),
       terminalModelReason,
     };
+  }
+
+  /** The SDK's interrupt is the same Ctrl+C a person sends through the terminal key lane. */
+  interrupt(paneId: string, input: PaneInput) {
+    return this.send(paneId, { keys: ["ctrl+c"] }, input);
+  }
+
+  /** Raw terminal input from the HTTP API. Composer sends use delivery() with their own lease and receipts. */
+  send(paneId: string, action: { text: string } | { keys: string[] }, input: PaneInput): Promise<void | "rewind_dialog_open"> {
+    const serialize = input.serialize ?? (<T>(_pane: string, task: () => Promise<T>) => task());
+    const current = this.sessions.captureLifetime();
+    const writer = ovisWriter("http");
+    return serialize(paneId, async () => {
+      await input.settleAfterTyping?.(paneId);
+      if (!current()) throw new HerdrError("connect_failed", "herdr changed before the input was sent");
+      if ("keys" in action) {
+        if (action.keys.length) input.personTyped?.(paneId);
+        await sendKeys(writer, paneId, action.keys, { guard: current });
+        return;
+      }
+      let text = action.text;
+      // The lease holder may open a dialog or change the foreground job while we wait for admission.
+      return admitted<void, "rewind_dialog_open">(paneId, writer, async () => {
+        const { agent } = await paneContext(paneId).catch(() => ({ agent: null }));
+        // Text would land in Summarize's add-context field. Keys still go through so Esc can close the dialog.
+        if (agent === "claude" && claudeRewindOpen((await paneRead({ paneId, source: "detection", format: "text" })).text)) {
+          return "rewind_dialog_open";
+        }
+        // A known POSIX shell needs CR to release herdr-core's line hold. LF means Ctrl+J in an agent's input box.
+        const front = agent === null ? (await paneProcessInfo(paneId).catch(() => null))?.foreground_processes?.[0]?.argv : null;
+        if (front && plainPosixShell(front)) text = text.replace(/\r?\n/g, "\r");
+        return undefined;
+      }, async () => {
+        if (text) input.personTyped?.(paneId);
+        await sendText(writer, paneId, text, { guard: current });
+      });
+    });
   }
 
   async askAgy(paneId: string, text: string, session: string) {

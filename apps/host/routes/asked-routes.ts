@@ -38,7 +38,7 @@ function agentModelsHandler(detector: AgentDetector): ReturnType<typeof createAg
 export async function askedRoutes(route: RouteRequest): Promise<RouteAnswer> {
   const { request, url, pathname, ctx, access, bridgeAuthorized, forwarded, requestHost, client, readOnly } = route;
   const { options, agentDetector, agentOffered, agentInstaller, openCodeState, approvals, piReader, orderSequence } = ctx.services;
-  const { serialize, settleAfterTyping, personTyped, machines, agents, sessions } = ctx.services.core;
+  const { serialize, settleAfterTyping, personTyped, machines, agents } = ctx.services.core;
   // A PC proxy sends its full token for watchers too, with an opt-out from profile refresh.
   const checkAgentProfile = !readOnly && url.searchParams.get("profile-recheck") !== "0";
   const agentsResponse = await handleAgentsRequest(request, pathname, agents, (kind) => agentOffered(kind, checkAgentProfile));
@@ -65,7 +65,7 @@ export async function askedRoutes(route: RouteRequest): Promise<RouteAnswer> {
   const pluginResponse = await handlePluginRequest(request, url, pathname, options);
   if (pluginResponse) return pluginResponse;
 
-  const paneResponse = await handlePaneRequest(request, url, pathname, { ...options, approvals, serialize, settleAfterTyping, personTyped }, ctx.services.core);
+  const paneResponse = await handlePaneRequest(request, url, pathname, { ...options, approvals, serialize, settleAfterTyping, personTyped }, agents);
   if (paneResponse) return paneResponse;
 
   const { omo, gjc, claudeAgents, opencodeAgents, taskAgents, plans } = ctx.services.core.readPaneServices();
@@ -106,13 +106,13 @@ export async function askedRoutes(route: RouteRequest): Promise<RouteAnswer> {
 
   if (pathname === SESSION_HISTORY_PATH) {
     setRequestRoute(SESSION_HISTORY_PATH);
-    return handleSessionHistoryRequest(request, url, { readOnly, stores: { codexHome: options.codexHome, opencodeDb: options.opencodeDb, hermesHome: options.hermesHome, piReader } });
+    return handleSessionHistoryRequest(request, url, { readOnly, agents, stores: { codexHome: options.codexHome, opencodeDb: options.opencodeDb, hermesHome: options.hermesHome, piReader } });
   }
 
   if (pathname === SESSION_RESUME_PATH) {
     setRequestRoute(SESSION_RESUME_PATH);
     // agent.start can legitimately take a minute; Bun's default idle timeout is shorter
-    return handleSessionResumeRequest(request, { readOnly, sessions, agents, stores: { codexHome: options.codexHome, opencodeDb: options.opencodeDb, hermesHome: options.hermesHome }, holdOpen: (seconds) => ctx.timeout(request, seconds) });
+    return handleSessionResumeRequest(request, { readOnly, agents, stores: { codexHome: options.codexHome, opencodeDb: options.opencodeDb, hermesHome: options.hermesHome }, holdOpen: (seconds) => ctx.timeout(request, seconds) });
   }
 
   const interaction = agents.interaction({

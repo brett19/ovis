@@ -419,7 +419,7 @@ describe("runtime gates", () => {
     [`${host}/services/machines/runtime-move-service.ts`]: "the move goes from herdr to herdr-core",
     [`${host}/services/machines/prepare-run.ts`]: "a remote PC's own Ovis is taken by the runtime its identity names",
     [`${host}/panes/transcript-claude.ts`]: "the name of hc's program in an attach client's argv",
-    [`${host}/routes/agents-routes.ts`]: "herdr itself starts two agent kinds without a manifest",
+    [`${host}/core/agent-controller.ts`]: "herdr itself starts two agent kinds without a manifest",
     [`${host}/services/updates/herdr-update.ts`]: "`herdr update` updates herdr, no other runtime",
   };
 
@@ -834,7 +834,7 @@ describe("a sink decides its write only once the write gate admitted it", () => 
     [`${host}/core/pending-dispatch.ts`]: ["pendingContext", "freeClaudeBox", "freeAgentInput", "freeHermesInput"],
     [`${host}/core/server-core.ts`]: ["claudeBoxReads", "freeClaudeBox", "freeAgentInput", "inputEmpty"],
     [`${host}/core/input.ts`]: ["paneRead"],
-    [`${host}/routes/pane-routes.ts`]: ["claudeRewindOpen", "paneProcessInfo"],
+    [`${host}/core/agent-controller.ts`]: ["claudeRewindOpen", "paneProcessInfo"],
     [`${host}/agents/shell-agents.ts`]: ["plainPosixShell", "paneShell"],
     [`${host}/services/usage/usage-login.ts`]: ["paneShell"],
     [`${host}/panes/agent-catalog-install.ts`]: ["shellOf"],

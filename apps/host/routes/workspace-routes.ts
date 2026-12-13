@@ -196,7 +196,7 @@ export async function handleWorkspaceRequest(request: Request, url: URL, pathnam
     // agent.start can legitimately take a minute; Bun's default idle timeout is shorter.
     if (payload.agent) bunServer.timeout(request, 75);
     try {
-      const result = await agents.open(sessions, {
+      const result = await agents.open({
         ...(inWorkspace ? { workspaceId: payload.workspace_id as string } : {}),
         ...(cwd === undefined || cwd === null ? {} : { cwd }),
         ...(typeof payload.label === "string" ? { label: payload.label } : {}),

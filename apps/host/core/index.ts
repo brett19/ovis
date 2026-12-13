@@ -1,4 +1,5 @@
 export { connectionData, type SocketData, type SocketOwner } from "./connections.ts";
 export { createCore } from "./server-core.ts";
-export { AgentController, type AgentLaunch, type AgentStores } from "./agent-controller.ts";
+export { AgentController, type AgentLaunch, type AgentStores, type PaneInput } from "./agent-controller.ts";
 export { SessionManager } from "./session-manager.ts";
+export { workspaceFolder, resumeTimedOut, type HistoryFault, type PaneProcesses, type StoreOptions } from "./session-history.ts";
