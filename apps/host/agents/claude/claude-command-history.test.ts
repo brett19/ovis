@@ -912,7 +912,7 @@ it("reads another transcript while one on a network filesystem is stuck in its n
   expect(await first).toMatchObject({ complete: true, ends: [{ id: "a" }] });
 }, 5000);
 
-it("bounds each recheck pass of a growing large transcript to rotating spans and scales the background interval (#5607)", async () => {
+it("bounds background rechecks of a growing large transcript to rotating spans and scales the interval (#5607)", async () => {
   const s = fixture();
   writeFileSync(s.path, notice("first") + filler.repeat(18));
   const past = Math.floor(Date.now() / 1000) - 60;
@@ -939,7 +939,7 @@ it("bounds each recheck pass of a growing large transcript to rotating spans and
   commandHistory(s.path, initialLimit, true);
   await commandHistorySettled();
   expect(windows).toBe(0);
-  // Past the scaled interval: one check pass verifies at most 2 spans (last + one rotating older span)
+  // Past the scaled interval: one background sample verifies at most 2 spans (older rotor + last)
   now += 60_000;
   appendFileSync(s.path, json({ type: "progress", value: "tick-2" }));
   commandHistory(s.path, initialLimit, true);
@@ -947,52 +947,164 @@ it("bounds each recheck pass of a growing large transcript to rotating spans and
   expect(windows).toBeGreaterThan(0);
   expect(windows).toBeLessThanOrEqual(2);
   expect(bytesRead).toBeLessThanOrEqual(2 * MIB);
-  // Explicit wait after an append reads only the new tail plus at most 2 rotating check spans
-  windows = 0;
-  bytesRead = 0;
-  appendFileSync(s.path, notice("appended"));
-  const updated = await waitCommandHistory(s.path, s.limit(), 60_000);
-  expect(updated).toMatchObject({ complete: true, through: s.limit() });
-  expect(updated!.ends.map((end) => end.id)).toEqual(["first", "appended"]);
-  expect(windows).toBeLessThanOrEqual(3);
-  expect(bytesRead).toBeLessThanOrEqual(3 * MIB);
 }, 10_000);
 
-it("rotates across older spans over successive checks and catches an in-place middle-span rewrite (#5607)", async () => {
+it("never lets a sampled check certify a prefix when a waiter asks after grow, regrow, or beyond-budget removal (#5607)", async () => {
+  const missing = notice("suite").replace("enqueue", "dequeue");
+  const middle = filler.repeat(3);
+  const tail = filler.repeat(17);
+  const past = Math.floor(Date.now() / 1000) - 60;
+
+  // 1. grow: completion written ~3 MiB back plus append
+  const grow = fixture("grow");
+  writeFileSync(grow.path, middle + missing + tail);
+  utimesSync(grow.path, past, past);
+  expect((await waitCommandHistory(grow.path, grow.limit(), 60_000))!.ends).toEqual([]);
+  const fd1 = openSync(grow.path, "r+");
+  writeSync(fd1, Buffer.from(notice("suite")), 0, Buffer.byteLength(notice("suite")), Buffer.byteLength(middle));
+  closeSync(fd1);
+  appendFileSync(grow.path, json({ type: "progress", value: "next" }));
+  utimesSync(grow.path, past, past);
+  expect((await waitCommandHistory(grow.path, grow.limit(), 60_000))!.ends.map((e) => e.id)).toEqual(["suite"]);
+
+  // 2. regrow: truncated and refilled larger on the same inode
+  const regrow = fixture("regrow");
+  writeFileSync(regrow.path, middle + missing + tail);
+  utimesSync(regrow.path, past, past);
+  expect((await waitCommandHistory(regrow.path, regrow.limit(), 60_000))!.ends).toEqual([]);
+  writeFileSync(regrow.path, middle + notice("suite") + tail + json({ type: "progress", value: "next" }));
+  utimesSync(regrow.path, past, past);
+  expect((await waitCommandHistory(regrow.path, regrow.limit(), 60_000))!.ends.map((e) => e.id)).toEqual(["suite"]);
+
+  // 3. past-tick: same-size rewrite inside racy tick, checked after tick passes
+  let clockNow = Date.now();
+  const clock = spyOn(Date, "now").mockImplementation(() => clockNow);
+  release.push(() => clock.mockRestore());
+  const tickSec = Math.floor(clockNow / 1000);
+  const pastTick = fixture("past-tick");
+  writeFileSync(pastTick.path, middle + missing + tail);
+  utimesSync(pastTick.path, tickSec, tickSec);
+  expect((await waitCommandHistory(pastTick.path, pastTick.limit(), 60_000))!.ends).toEqual([]);
+  const fdTick = openSync(pastTick.path, "r+");
+  writeSync(fdTick, Buffer.from(notice("suite")), 0, Buffer.byteLength(notice("suite")), Buffer.byteLength(middle));
+  closeSync(fdTick);
+  utimesSync(pastTick.path, tickSec, tickSec);
+  clockNow += 3_500;
+  expect((await waitCommandHistory(pastTick.path, pastTick.limit(), 60_000))!.ends.map((e) => e.id)).toEqual(["suite"]);
+  clock.mockRestore();
+
+  // 4. beyond-budget: removed end behind 5 x 900 KiB notices (> 4 MiB vouchLines budget) plus append
+  const big = (id: string) => json({ ...JSON.parse(notice(id)), pad: "x".repeat(900 * 1024) });
+  const extra = Array.from({ length: 5 }, (_, i) => big(`filler${i}`)).join("");
+  const budget = fixture("budget");
+  writeFileSync(budget.path, middle + notice("suite") + extra + tail);
+  utimesSync(budget.path, past, past);
+  expect((await waitCommandHistory(budget.path, budget.limit(), 60_000))!.ends.map((e) => e.id)).toEqual(["suite", "filler0", "filler1", "filler2", "filler3", "filler4"]);
+  const fd2 = openSync(budget.path, "r+");
+  writeSync(fd2, Buffer.from(missing), 0, Buffer.byteLength(missing), Buffer.byteLength(middle));
+  closeSync(fd2);
+  appendFileSync(budget.path, json({ type: "progress", value: "next" }));
+  utimesSync(budget.path, past, past);
+  expect((await waitCommandHistory(budget.path, budget.limit(), 60_000))!.ends.map((e) => e.id)).toEqual(["filler0", "filler1", "filler2", "filler3", "filler4"]);
+}, 15_000);
+
+it("wraps the background rotor back to span 0 despite new spans appended on every pass (#5607)", async () => {
   const s = fixture();
-  const body = notice("a") + filler.repeat(5);
-  writeFileSync(s.path, body);
+  const missing = notice("suite").replace("enqueue", "dequeue");
+  writeFileSync(s.path, missing + filler.repeat(4));
   const past = Math.floor(Date.now() / 1000) - 60;
   utimesSync(s.path, past, past);
-  expect(await waitCommandHistory(s.path, s.limit(), 60_000)).toMatchObject({ complete: true, ends: [{ id: "a" }] });
-  // Rewrite bytes inside middle span (around 2.5 MB) with the same byte length, then grow the file
-  const patchOffset = Math.floor(2.5 * MIB);
+  expect((await waitCommandHistory(s.path, s.limit(), 60_000))!.ends).toEqual([]);
+  let now = Date.now();
+  const clock = spyOn(Date, "now").mockImplementation(() => now);
+  release.push(() => clock.mockRestore());
+  // Pass 0 advances rotor past span 0 while appending a new span
+  now += 60_000;
+  appendFileSync(s.path, json({ type: "progress", value: "p0" }));
+  commandHistory(s.path, s.limit(), true);
+  await commandHistorySettled();
+  // Now patch span 0 and append a new span on EVERY subsequent background pass
   const fd = openSync(s.path, "r+");
-  const marker = Buffer.from("zzzzzzzzzzzzzzzz");
-  writeSync(fd, marker, 0, marker.length, patchOffset);
+  writeSync(fd, Buffer.from(notice("suite")), 0, Buffer.byteLength(notice("suite")), 0);
   closeSync(fd);
-  appendFileSync(s.path, notice("after_rewrite"));
-  // Waiters rotate through older spans one per check; within 6 checks span 2 is verified and triggers a full rescan
-  let windowsPerPass: number[] = [];
-  let currentWindows = 0;
+  let sawSpanZeroRewrite = false;
+  for (let pass = 1; pass <= 12; pass++) {
+    now += 60_000;
+    appendFileSync(s.path, json({ type: "progress", value: `p${pass}` }));
+    commandHistory(s.path, s.limit(), true);
+    await commandHistorySettled();
+    const ev = commandHistory(s.path, s.limit(), false);
+    if (ev && ev.ends.some((e) => e.id === "suite")) {
+      sawSpanZeroRewrite = true;
+      break;
+    }
+  }
+  expect(sawSpanZeroRewrite).toBe(true);
+}, 10_000);
+
+it("catches a span-0 rewrite during active per-pass appends and rotates bounded background samples back to span 0 (#5607)", async () => {
+  const missing = notice("suite").replace("enqueue", "dequeue");
+  const past = Math.floor(Date.now() / 1000) - 60;
+
+  // 1. Active waiter with an append on every check: catches span-0 rewrite immediately on pass 1
+  const active = fixture("active");
+  writeFileSync(active.path, missing + filler.repeat(5));
+  utimesSync(active.path, past, past);
+  expect((await waitCommandHistory(active.path, active.limit(), 60_000))!.ends).toEqual([]);
+  for (let i = 0; i <= 6; i++) {
+    if (i === 1) {
+      const fd = openSync(active.path, "r+");
+      writeSync(fd, Buffer.from(notice("suite")), 0, Buffer.byteLength(notice("suite")), 0);
+      closeSync(fd);
+    }
+    appendFileSync(active.path, json({ type: "progress", value: i }));
+    const res = await waitCommandHistory(active.path, active.limit(), 60_000);
+    expect(res!.complete).toBe(true);
+    if (i >= 1) expect(res!.ends.map((e) => e.id)).toEqual(["suite"]);
+  }
+
+  // 2. Fixed-limit background sampling: bounded to <= 2 windows per pass until the rotor wraps to span 0
+  const bg = fixture("bg-rotor");
+  writeFileSync(bg.path, missing + filler.repeat(5));
+  utimesSync(bg.path, past, past);
+  const initialLimit = bg.limit();
+  expect((await waitCommandHistory(bg.path, initialLimit, 60_000))!.ends).toEqual([]);
+  let now = Date.now();
+  const clock = spyOn(Date, "now").mockImplementation(() => now);
+  release.push(() => clock.mockRestore());
+  let windows = 0;
   wrapReads((_, work) => (file) => work({
     ...file,
     window: async (position, length) => {
-      currentWindows += 1;
+      windows += 1;
       return file.window(position, length);
     },
   }));
+  // Pass 0 samples [0, last] and advances rotor to 1
+  now += 60_000;
+  appendFileSync(bg.path, json({ type: "progress", value: "bg0" }));
+  commandHistory(bg.path, initialLimit, true);
+  await commandHistorySettled();
+  expect(windows).toBeLessThanOrEqual(2);
+  // Patch span 0; subsequent bounded background samples wrap back to span 0 and trigger a full rescan
+  const fdBg = openSync(bg.path, "r+");
+  writeSync(fdBg, Buffer.from(notice("suite")), 0, Buffer.byteLength(notice("suite")), 0);
+  closeSync(fdBg);
+  let minSampleWindows = Infinity;
   let caught = false;
-  for (let pass = 0; pass < 6; pass++) {
-    currentWindows = 0;
-    appendFileSync(s.path, json({ type: "progress", value: `step-${pass}` }));
-    const res = await waitCommandHistory(s.path, s.limit(), 60_000);
-    expect(res!.complete).toBe(true);
-    windowsPerPass.push(currentWindows);
-    // A restart re-scans all >= 6 spans in that pass
-    if (currentWindows >= 6) { caught = true; break; }
+  for (let pass = 1; pass <= 8; pass++) {
+    windows = 0;
+    now += 60_000;
+    appendFileSync(bg.path, json({ type: "progress", value: `bg${pass}` }));
+    commandHistory(bg.path, initialLimit, true);
+    await commandHistorySettled();
+    const ev = commandHistory(bg.path, initialLimit, false);
+    if (ev && ev.ends.some((e) => e.id === "suite")) {
+      caught = true;
+      break;
+    }
+    if (windows > 0) minSampleWindows = Math.min(minSampleWindows, windows);
   }
   expect(caught).toBe(true);
-  // At least one earlier pass before hitting the corrupted span was bounded (<= 3 spans)
-  expect(Math.min(...windowsPerPass)).toBeLessThanOrEqual(3);
-}, 10_000);
+  expect(minSampleWindows).toBeLessThanOrEqual(2);
+}, 15_000);

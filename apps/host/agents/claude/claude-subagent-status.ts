@@ -318,7 +318,7 @@ export class ClaudeSubagentStatus {
         if (`${before.sig}:${tracked.startedAt}` === tracked.sig) continue;
         const state = claudeSubagentState(tracked.path, true, this.now(), tracked.startedAt);
         ({ running, turnRunning, promptAt, resting } = state);
-        if (!state.historyPending) { this.historyWatches.get(tracked.path)?.(); this.historyWatches.delete(tracked.path); }
+        if (!state.historyNeeded) { this.historyWatches.get(tracked.path)?.(); this.historyWatches.delete(tracked.path); }
         else if (!this.historyWatches.has(tracked.path)) {
           const path = tracked.path;
           const release = watchCommandHistory(path, () => {

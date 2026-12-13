@@ -10,7 +10,7 @@ import { taskNotification } from "./claude-command-ends.ts";
 import { DETAIL_LIMITS } from "../common/subagent-detail.ts";
 import { backgroundCommand, claudeSubagentState, forgetSubagents, lineNotifications, subagentDetails, wholeClaudeSubagents, within } from "./claude-subagents.ts";
 import { scanClaudeTasks } from "./claude-task-scan.ts";
-import { commandHistory, commandHistorySize, holdCommandHistory, waitCommandHistory, watchCommandHistory } from "./claude-command-history.ts";
+import { commandHistory, commandHistorySettled, commandHistorySize, holdCommandHistory, waitCommandHistory, watchCommandHistory } from "./claude-command-history.ts";
 import { runFileTask } from "../../services/files/file-tasks.ts";
 import { backgroundAgentDetail, validDetailId } from "./claude-subagent-detail.ts";
 import { detailIo, plain, readLines, remember } from "./claude-subagent-files.ts";
@@ -3790,6 +3790,44 @@ describe("ClaudeSubagentStatus, a turn Claude Code ends with no turn_duration wh
         status.poll();
         expect([hooked, status.loopHolds("p1"), status.restsOn("p1")]).toEqual([hooked, false, true]);
       } finally { status.stop(); }
+    }
+  });
+
+  it("keeps the history watch armed for a complete-but-racy negative so a same-tick or growing rewrite wakes the tracker (#5607)", async () => {
+    const noticeLine = json({ type: "queue-operation", operation: "enqueue", timestamp: at(3), content: "<task-notification><task-id>suite</task-id><status>completed</status><summary>Background command finished</summary></task-notification>" });
+    const missingLine = noticeLine.replace("enqueue", "dequeue");
+    const block = json({ type: "progress", value: "x".repeat(4096) }).repeat(256);
+    for (const mode of ["watch-tick", "watch-grow"] as const) {
+      const s = session();
+      const file = s.agent("review", { steps: [[1, 1]] });
+      s.bash("suite", 2, { file });
+      let clockNow = Date.now();
+      const clock = spyOn(Date, "now").mockImplementation(() => clockNow);
+      const tick = Math.floor(clockNow / 1000);
+      writeFileSync(s.path, missingLine + block.repeat(17));
+      utimesSync(s.path, tick, tick);
+      forgetSubagents();
+      const pane = { pane_id: "p1", agent: "claude", cwd: "/work", agent_status: "idle", focused: false, revision: 1 } as HerdrPane;
+      const status = new ClaudeSubagentStatus({ resolve: async () => ({ path: s.path, startedAt: null }), onChange: () => {}, now: () => NOW });
+      try {
+        await status.refresh([pane]);
+        await commandHistorySettled();
+        status.poll();
+        expect(status.countOf("p1")).toBe(2);
+        // Even though historyPending is false (complete negative), the version is still inside its racy tick,
+        // so the watch must remain armed with a wakeup timer.
+        expect(commandHistorySize().timers).toBeGreaterThanOrEqual(1);
+        const fd = fs.openSync(s.path, "r+");
+        fs.writeSync(fd, Buffer.from(noticeLine), 0, Buffer.byteLength(noticeLine), 0);
+        fs.closeSync(fd);
+        if (mode === "watch-grow") appendFileSync(s.path, json({ type: "progress", value: "next" }));
+        else utimesSync(s.path, tick, tick);
+        clockNow += 6_000;
+        status.poll();
+        await commandHistorySettled();
+        status.poll();
+        expect(status.countOf("p1")).toBe(1);
+      } finally { status.stop(); clock.mockRestore(); }
     }
   });
 });

@@ -21,8 +21,9 @@ interface Entry {
   checkedThrough: number;
   checkedFrom: number;
   checkedTick: number;
-  check: { picks: number[]; index: number; version: HistoryVersion; at: number; tick: number } | null;
+  check: { mode: "full" | "sample"; picks: number[]; index: number; version: HistoryVersion; at: number; tick: number } | null;
   rotor: number;
+  rotorLimit: number;
   checkedAt: number;
   checks: number;
   wanted: number;
@@ -86,6 +87,8 @@ export function sameHistory(older: HistoryVersion, newer: HistoryVersion): boole
 const sameVersion = (a: HistoryVersion, b: HistoryVersion): boolean => a.id === b.id && a.size === b.size && a.mtimeMs === b.mtimeMs;
 const checkedNow = (entry: Entry): boolean => entry.checked !== null && sameVersion(entry.checked, entry.version)
   && entry.checkedFrom - entry.checked.mtimeMs >= RACY_MS && Date.now() >= entry.checkedFrom;
+const racyInitial = (entry: Entry): boolean => entry.checks === 0 && entry.checked !== null
+  && entry.checkedFrom - entry.checked.mtimeMs < RACY_MS;
 
 export function commandHistory(path: string, limit: number, schedule = true, needed?: ReadonlySet<string>, since = Infinity): HistoryEvidence | null {
   const version = historyVersion(path);
@@ -100,7 +103,7 @@ export function commandHistory(path: string, limit: number, schedule = true, nee
       discard(old);
     }
     entry = {
-      path, session: basename(path, ".jsonl"), version, limit, offset: 0, skipping: false, cutAt: null, spans: [], checked: null, checkedThrough: 0, checkedFrom: -Infinity, checkedTick: -Infinity, check: null, rotor: 0,
+      path, session: basename(path, ".jsonl"), version, limit, offset: 0, skipping: false, cutAt: null, spans: [], checked: null, checkedThrough: 0, checkedFrom: -Infinity, checkedTick: -Infinity, check: null, rotor: 0, rotorLimit: 0,
       checkedAt: -Infinity, checks: 0, wanted: 0, waiters: 0, ends: [], queued: false, listeners: new Set(), failures: 0, retryAt: 0, timer: null, turns: 0, restarts: 0, leasing: null,
     };
   }
@@ -258,7 +261,9 @@ function due(entry: Entry, now: number): "scan" | "check" | number | null {
     return now >= at ? "check" : at;
   }
   if (entry.checkedThrough < entry.offset || (entry.waiters > 0 && entry.checks < entry.wanted)) return "check";
-  const interval = CHECK_INTERVAL_MS * Math.min(CHECK_INTERVAL_MAX_MULTIPLIER, Math.max(1, Math.ceil(entry.offset / CHECK_SCALE_CHUNK)));
+  const interval = racyInitial(entry)
+    ? CHECK_INTERVAL_MS
+    : CHECK_INTERVAL_MS * Math.min(CHECK_INTERVAL_MAX_MULTIPLIER, Math.max(1, Math.ceil(entry.offset / CHECK_SCALE_CHUNK)));
   return now >= entry.checkedAt + interval ? "check" : entry.checkedAt + interval;
 }
 
@@ -349,7 +354,7 @@ async function step(entry: Entry): Promise<void> {
         let after: HistoryVersion | null = null;
         if (work === "scan") {
           const restarts = entry.restarts;
-          if (entry.offset === 0 && entry.spans.length === 0) { entry.checked = now; entry.checkedThrough = 0; entry.checkedFrom = Date.now(); entry.checkedTick = performance.now(); }
+          if (entry.offset === 0 && entry.spans.length === 0) { entry.checked = now; entry.checkedThrough = 0; entry.checkedFrom = Date.now(); entry.checkedAt = entry.checkedFrom; entry.checkedTick = performance.now(); }
           const extends_ = entry.checked !== null && sameVersion(entry.checked, now) && entry.checkedThrough === entry.offset;
           const end = Math.max(entry.limit, entry.version.size);
           let bytes: Buffer;
@@ -375,7 +380,7 @@ async function step(entry: Entry): Promise<void> {
             rest = null;
           } else {
             scan(entry, bytes, arrived < stop || !file.waited() ? stop : arrived + SLICE_MS);
-            if (extends_ && sameVersion(after, now)) { entry.checkedThrough = entry.offset; entry.checkedAt = Date.now(); }
+            if (extends_ && sameVersion(after, now)) entry.checkedThrough = entry.offset;
           }
         } else if (work === "check") {
           rest = null;
@@ -439,6 +444,7 @@ function restart(entry: Entry): void {
   entry.checkedTick = -Infinity;
   entry.check = null;
   entry.rotor = 0;
+  entry.rotorLimit = 0;
   entry.ends = [];
   entry.restarts++;
 }
@@ -484,24 +490,46 @@ function terminals(entry: Entry, bytes: Buffer, from: number, to: number, stop: 
 }
 
 /**
- * Verifies the cached prefix without re-reading the whole transcript on every append (#5607): each
- * pass checks the last span (where tail or shifted rewrites land) plus one older span in rotation,
- * bounding a check to at most two chunks while still covering every span over successive passes.
- * Shrinking, inode replacement, or a same-size mtime change still discards and rescans from byte 0.
+ * Verifies the cached prefix without re-reading the whole transcript on every background poll (#5607):
+ * - Explicit waiters (`waiters > 0`), unsettled racy initial scans, unverified gaps (`checkedThrough < offset`),
+ *   and same-size rechecks run a `"full"` check across every span and are the only passes that certify
+ *   `entry.checked` for `pass.version`.
+ * - Pure background checks on a monotonically growing transcript (`now.size > entry.checked.size`) run a
+ *   `"sample"` pass of at most two spans (one older span walking a latched `rotorLimit` so it always wraps
+ *   back to span 0 despite growth, plus the last span). A `"sample"` pass never certifies `entry.checked`;
+ *   any digest mismatch triggers `restart()` for a full rescan from byte 0.
  */
 async function check(entry: Entry, file: TranscriptFile, now: HistoryVersion, stop: number): Promise<boolean> {
+  if (entry.check !== null && entry.check.mode === "sample" && entry.waiters > 0) entry.check = null;
   if (entry.check === null) {
     entry.checkedAt = Date.now();
     const spans = entry.spans;
+    const canSample = entry.waiters === 0
+      && !racyInitial(entry)
+      && entry.checked !== null
+      && entry.checkedThrough >= entry.offset
+      && now.size > entry.checked.size;
+    const mode: "full" | "sample" = canSample ? "sample" : "full";
     const picks: number[] = [];
-    if (spans.length === 1) picks.push(0);
-    else if (spans.length > 1) {
+    if (mode === "full") {
+      for (let i = 0; i < spans.length; i++) picks.push(i);
+    } else if (spans.length === 1) {
+      picks.push(0);
+    } else if (spans.length > 1) {
       const last = spans.length - 1;
-      const older = entry.rotor % last;
-      entry.rotor = (older + 1) % last;
+      if (entry.rotorLimit <= 0 || entry.rotor >= entry.rotorLimit || entry.rotorLimit > last) {
+        entry.rotor = 0;
+        entry.rotorLimit = last;
+      }
+      const older = entry.rotor;
+      entry.rotor++;
+      if (entry.rotor >= entry.rotorLimit) {
+        entry.rotor = 0;
+        entry.rotorLimit = last;
+      }
       picks.push(older, last);
     }
-    entry.check = { picks, index: 0, version: now, at: entry.checkedAt, tick: performance.now() };
+    entry.check = { mode, picks, index: 0, version: now, at: entry.checkedAt, tick: performance.now() };
     entry.checks++;
   }
   const pass = entry.check;
@@ -523,10 +551,14 @@ async function check(entry: Entry, file: TranscriptFile, now: HistoryVersion, st
   }
   if (pass.index >= pass.picks.length) {
     entry.check = null;
-    entry.checked = pass.version;
-    entry.checkedThrough = entry.offset;
-    entry.checkedFrom = pass.at;
-    entry.checkedTick = pass.tick;
+    if (pass.mode === "full") {
+      entry.checked = pass.version;
+      entry.checkedThrough = entry.offset;
+      entry.checkedFrom = pass.at;
+      entry.checkedTick = pass.tick;
+      entry.rotor = 0;
+      entry.rotorLimit = 0;
+    }
   }
   return true;
 }
