@@ -12,6 +12,10 @@ import * as wire from "./codex-server-wire.ts";
 import { CodexServers } from "./codex-servers.ts";
 import { prepareCodexShellLaunch } from "./codex-shell.ts";
 import * as rollout from "../agents/codex/codex.ts";
+import { connectionData, type Client } from "../core/connections.ts";
+import { createPendingDelivery } from "../core/pending.ts";
+import * as processStart from "../platform/process-start.ts";
+import * as commandSends from "../panes/command-sends.ts";
 import { ConversationMonitor } from "../panes/conversation-monitor.ts";
 import { paneConversation } from "../panes/conversation.ts";
 import { parsePrompt } from "../dialogs/live.ts";
@@ -948,6 +952,117 @@ describe("Ovis on the pane's Codex server", () => {
 
   const request = (codex: ReturnType<typeof codexServer>, method: string) => codex.next((message) => message["method"] === method);
   const idle = (codex: ReturnType<typeof codexServer>) => codex.send({ method: "thread/status/changed", params: { threadId: "t1", status: { type: "idle" } } });
+
+  it.each([
+    { when: "before drain", change: "disconnect", kind: "id" },
+    { when: "before drain", change: "switch", kind: "path" },
+    { when: "after list", change: "disconnect", kind: "path" },
+    { when: "after list", change: "switch", kind: "id" },
+    { when: "after list", change: "return", kind: "id" },
+    { when: "confirm paste", change: "silent load", kind: "id" },
+    { when: "confirm Enter", change: "silent load", kind: "path" },
+    { when: "before paste", change: "switch", kind: "path" },
+    { when: "before Enter", change: "disconnect", kind: "id" },
+    { when: "at list", change: "second loaded", kind: "id" },
+    { when: "after list", change: "none", kind: "path" },
+  ])("keeps queued text on its herdr:codex $kind target after $change $when", async ({ when, change, kind }) => {
+    const paneId = "w1:p1", loaded = ["t1"];
+    const { codex, servers, program } = launched("0.177.4", loaded);
+    await running(codex);
+    codex.send({ method: "turn/started", params: { threadId: "t1", turn: { id: "u" } } });
+    await read(codex);
+    const argv = ["codex", "--remote", `unix://${join(dirname(program), "codex.sock")}`];
+    servers.foreground(paneId, 41001, argv);
+    expect(servedSelection(paneId)?.threadId).toBe("t1");
+
+    // Herdr keeps reporting the original session and PID across every switch.
+    const session = { agent: "codex", source: "herdr:codex", kind, value: kind === "id" ? "t1" : join(dirname(program), "rollout-t1.jsonl") };
+    const pane: HerdrPane = { pane_id: paneId, terminal_id: paneId, workspace_id: "w1", tab_id: "w1:t1", agent: "codex",
+      agent_status: "working", agent_session: session, focused: true, revision: 0 };
+    let changed = false;
+    const changeTarget = async () => {
+      changed = true;
+      if (change === "disconnect") {
+        const closed = Promise.withResolvers<void>();
+        const stop = onServedStatus(id => { if (id === paneId && !servedSelection(id)) closed.resolve(); });
+        try { codex.drop(); await closed.promise; } finally { stop(); }
+      } else {
+        for (const id of change === "return" ? ["t2", "t1"] : ["t2"]) {
+          loaded[0] = id;
+          codex.send({ method: "thread/started", params: { thread: { id, status: { type: "idle" } } } });
+          await read(codex);
+        }
+      }
+    };
+    const writes: string[] = [];
+    const write = async (data: string, guard?: () => boolean, confirm?: () => Promise<boolean>) => {
+      const step = data === "Enter" ? "Enter" : "paste";
+      if (when === `confirm ${step}`) { loaded.push("t2"); changed = true; }
+      const confirmed = !confirm || await confirm();
+      if (when === `before ${step}`) await changeTarget();
+      if (!confirmed || (guard && !guard())) throw new herdr.HerdrError("cancelled", "stale target");
+      writes.push(data);
+      pane.agent_status = "idle";
+    };
+    let steerAt = Infinity;
+    const spies = [
+      spyOn(processStart, "processStartedAtAsync").mockResolvedValue(1000),
+      spyOn(rollout, "paneCodexHomePlaced").mockResolvedValue({ home: dirname(program), placed: false }),
+      spyOn(commandSends, "noteSubmitted").mockImplementation(() => {}),
+      spyOn(herdr, "paneGet").mockImplementation(async () => ({ ...pane })),
+      spyOn(herdr, "paneProcessInfo").mockResolvedValue({ pane_id: paneId, shell_pid: 41000, foreground_processes: [{ pid: 41001, name: "codex", argv }] }),
+      spyOn(herdr, "paneRead").mockImplementation(async () => {
+        // End-of-turn fallback does a fresh screen read after the steer target's loaded list.
+        if (when === "after list" && change !== "none" && !changed && codex.received.slice(steerAt).some(m => m["method"] === "thread/loaded/list")) await changeTarget();
+        return { text: "› Ask Codex to do anything\n" } as Awaited<ReturnType<typeof herdr.paneRead>>;
+      }),
+      spyOn(herdr, "paneSendText").mockImplementation((_pane, text, _socket, guard, confirm) => write(text, guard, confirm)),
+      spyOn(herdr, "paneSendKeys").mockImplementation((_pane, keys, _socket, guard, confirm) => write(keys.join(","), guard, confirm)),
+    ];
+    cleanups.push(() => { for (const spy of spies) spy.mockRestore(); });
+    const page: Client = { data: connectionData({ deviceId: undefined, readOnly: false }), readyState: WebSocket.OPEN,
+      getBufferedAmount: () => 0, send: () => 1, close: () => {} };
+    page.data.attached.set(paneId, { keepSize: false });
+    let tail: Promise<unknown> = Promise.resolve();
+    const delivery = createPendingDelivery({
+      options: { submitDelayMs: 0, codexServers: servers }, clients: new Set([page]), attachments: new Map(), lastTyped: new Map(),
+      serialize: (_pane, run) => { const next = tail.then(run); tail = next; return next; },
+      sight: () => ({ origin: page, pty: pane, claim: page, write: () => {}, facts: () => ({ attached: true, origin: true, sameAttachment: true,
+        samePty: true, sameClaim: true, claimed: true, member: true, ready: true, held: false, currentHeld: false, mirror: false, cols: 80 }) }),
+      authorizeSocket: () => {}, submitText: async () => { throw new Error("unexpected immediate send"); },
+      clientSnapshot: async () => ({ protocol: 1, version: "test", workspaces: [], tabs: [], layouts: [], agents: [], panes: [{ ...pane }] }),
+      omo: { sessionOf: () => null }, SUBMIT_DEADLINE_MS: 45_000, SUBMIT_DELAY_MS: 0, TYPED_SETTLE_MS: 0,
+    });
+    const text = "for original only";
+    await delivery.pendingFrames.submit(page, { type: "submit", id: 1, pane_id: paneId, text, payload: text, delivery: "queue" });
+    const [row] = delivery.pending.list(page, paneId);
+    expect(row?.state).toBe("queued");
+    codex.send({ method: "turn/completed", params: { threadId: "t1", turn: { id: "u", status: "completed" } } });
+    await read(codex);
+    if (when === "before drain") {
+      await changeTarget();
+      pane.agent_status = "idle";
+      delivery.pending.status(paneId, "idle");
+      delivery.drainPending(paneId);
+      await tail;
+    } else {
+      if (change === "second loaded") loaded.push("t2");
+      steerAt = codex.received.length;
+      await delivery.pendingFrames["pending-action"](page, { type: "pending-action", id: 2, pane_id: paneId, pending_id: row!.id, action: "steer" });
+    }
+    if (change !== "none" && change !== "second loaded") expect(changed).toBe(true);
+    expect(codex.received.filter(m => m["method"] === "turn/steer" || m["method"] === "turn/start")).toEqual([]);
+    const paste = `\u001b[200~${text}\u001b[201~`;
+    if (change === "none") {
+      expect(writes).toEqual([paste, "Enter"]);
+      expect(delivery.pending.list(page, paneId)).toEqual([]);
+    } else {
+      const pasted = when.endsWith("Enter");
+      expect(writes).toEqual(pasted ? [paste] : []);
+      expect(delivery.pending.list(page, paneId)).toMatchObject([{ id: row!.id, text, state: pasted ? "uncertain" : "held",
+        error: { code: pasted ? "submit_changed" : "pending_target_changed" } }]);
+    }
+  });
 
   it.each(["other thread loaded during pane checks", "parent with a loaded subagent"])("checks the steer target at the write: %s", async (scenario) => {
     const loaded = ["t1"];
