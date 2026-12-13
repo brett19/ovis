@@ -2905,35 +2905,82 @@ describe("another machine of the core, as its own PC (#2497)", () => {
     expect(cores[0]!.calls.filter((call) => call.method === "doc.get").map((call) => call.params["on"])).toEqual(["lab-id", "lab-id"]);
   });
 
-  for (const [job, rows, app, started, truncated = false] of [
-    ["native Codex", "43 41 43 41 43 pts/2 codex", "codex", true],
-    ["Codex below npm before a status report", "43 41 43 41 43 pts/2 node\n44 43 43 41 43 pts/2 codex-x86_64-un", null, true],
-    ["another program with stale Codex status", "43 41 43 41 43 pts/2 vim", "codex", false],
-    ["Codex in the background", "43 41 43 41 43 pts/2 node\n44 43 44 41 43 pts/2 codex", "codex", false],
-    ["a different terminal", "43 41 43 41 43 pts/3 codex", "codex", false],
-    ["a different session", "43 41 43 51 43 pts/2 codex", "codex", false],
-    ["a conflicting status report", "43 41 43 41 43 pts/2 codex", "claude", false],
-    ["a cut-off process listing", "43 41 43 41 43 pts/2 codex", "codex", false, true],
+  const remoteShell = terminal("lab/t1", { pid: 41, argv: ["/bin/bash"], foreground: { pid: 41, name: "bash" } });
+  const nativeJob = "43 41 43 41 43 pts/2 codex";
+  const startBudgetMs = 10_000;
+  const listing = (rows: string) => ` 41 1 41 41 43 pts/2 bash\n ${rows}\n`;
+  const ran = (text: string) => ({ code: 0, timed_out: false, truncated: false, stdout: Buffer.from(text).toString("base64"), stderr: "" });
+
+  for (const [job, rows, app, nativePid, change] of [
+    ["native Codex", nativeJob, "codex", 43],
+    ["Codex below npm before a status report", "43 41 43 41 43 pts/2 node\n44 43 43 41 43 pts/2 codex-x86_64-un", null, 44],
+    ["another program with stale Codex status", "43 41 43 41 43 pts/2 vim", "codex", null],
+    ["Codex in the background", "43 41 43 41 43 pts/2 node\n44 43 44 41 43 pts/2 codex", "codex", null],
+    ["a different terminal", "43 41 43 41 43 pts/3 codex", "codex", null],
+    ["a different session", "43 41 43 51 43 pts/2 codex", "codex", null],
+    ["a conflicting status report", nativeJob, "claude", null],
+    ["a cut-off process listing", nativeJob, "codex", null, "truncated"],
+    ["a shell script named codex", nativeJob, null, null, "shim"],
+    ["bash back in front with stale status", nativeJob, "codex", null, "bash"],
+    ["a new terminal process", nativeJob, "codex", null, "replaced"],
+    ["a late process listing", nativeJob, "codex", null, "late"],
   ] as const) it(`checks the remote shell when hc omits the foreground (#6566): ${job}`, async () => {
-    const shell = terminal("lab/t1", { pid: 41, argv: ["/bin/bash"], foreground: { pid: 41, name: "bash" } });
-    const { socket, cores } = await setup([shell], {
+    let probed = false;
+    let reads = 0;
+    const { socket, cores } = await setup([remoteShell], {
       "terminal.get": () => {
-        if (!cores[0]!.typed.length) return shell;
-        setSystemTime(new Date(Date.now() + 60_000));
-        return { ...shell, foreground: null, status: app && { app, state: "idle" } };
+        if (!cores[0]!.typed.length) return remoteShell;
+        const hidden = { ...remoteShell, foreground: null, status: app && { app, state: "idle" } };
+        if (++reads > 1 && app === "claude") setSystemTime(new Date(Date.now() + startBudgetMs));
+        if (probed && change === "bash") return { ...remoteShell, status: hidden.status };
+        if (probed && change === "replaced") return { ...hidden, pid: 51 };
+        return hidden;
       },
-      "machine.exec": () => {
-        const stdout = Buffer.from(` 41 1 41 41 43 pts/2 bash\n ${rows}\n`).toString("base64");
-        return { code: 0, timed_out: false, truncated, stdout, stderr: "" };
+      "machine.exec": ({ argv }) => {
+        if (Array.isArray(argv) && argv[0] === "/usr/bin/head") return ran(change === "shim" ? "/bin/sh\0" : "/opt/bin/codex\0");
+        if (probed || change === "late") setSystemTime(new Date(Date.now() + startBudgetMs + 1));
+        probed = true;
+        return { ...ran(listing(rows)), truncated: change === "truncated" };
       },
     }, undefined, "lab", { platform: "darwin" });
     cleanups.push(() => { setSystemTime(); });
     const start = agentStart({ name: "codex-1", kind: "codex", paneId: "t1" }, socket);
-    if (started) {
+    if (nativePid !== null) {
       expect(await start).toMatchObject({ type: "agent_started", pane_id: "t1" });
-      expect(cores[0]!.calls.filter((call) => call.method === "machine.exec").map((call) => call.params["on"])).toEqual(["lab-id"]);
+      expect(cores[0]!.calls.filter((call) => call.method === "machine.exec").map((call) => call.params)).toEqual([
+        { on: "lab-id", argv: ["/usr/bin/ps", "--sid", "41", "-o", "pid=,ppid=,pgid=,sid=,tpgid=,tty=,comm="], timeout: 1 },
+        { on: "lab-id", argv: ["/usr/bin/head", "-z", "-n", "1", `/proc/${nativePid}/cmdline`], timeout: 1 },
+      ]);
     } else await expect(start).rejects.toMatchObject({ code: "agent_start_failed" });
     expect(cores[0]!.typed.map((write) => write.text).join("")).toBe("\u0015'codex'\r");
+  });
+
+  it("stops waiting for remote Codex at the start deadline without dropping hc (#6566)", async () => {
+    const arrived = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<unknown>();
+    const { socket, cores } = await setup([remoteShell], {
+      "terminal.get": () => {
+        if (!cores[0]!.typed.length) return remoteShell;
+        jest.advanceTimersByTime(startBudgetMs - 500);
+        return { ...remoteShell, foreground: null };
+      },
+      "machine.exec": () => { arrived.resolve(); return reply.promise; },
+    }, undefined, "lab");
+    jest.useFakeTimers();
+    try {
+      const start = agentStart({ name: "codex-1", kind: "codex", paneId: "t1", timeoutMs: 30_000 }, socket).catch((error: unknown) => error);
+      await arrived.promise;
+      const core = cores[0]!;
+      const probe = core.calls.find((call) => call.method === "machine.exec")!;
+      jest.advanceTimersByTime(500);
+      const cancelled = core.calls.filter((call) => call.method === "$/cancelRequest");
+      reply.resolve(ran(listing(nativeJob)));
+      expect(await start).toMatchObject({ code: "agent_start_failed" });
+      expect(cancelled.map((call) => call.params)).toEqual([{ id: probe.id }]);
+      expect(core.killed).toBe(false);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it("nests a linked worktree's workspace under its repository by git run on that machine, not on this disk", async () => {
