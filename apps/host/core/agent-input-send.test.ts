@@ -178,6 +178,19 @@ it.each(["hello", "/plan"])("checks the Codex selection when %s leaves for the s
   }
 });
 
+it("holds an unpinned send once the pane no longer shows the thread its server named", async () => {
+  pane = { agent: "codex", argv: ["codex"] };
+  screens.visible = recorded("codex-0.167.0/composer-ultra-empty-100.ansi");
+  const status = spyOn(codex, "servedStatus").mockImplementation(() => {
+    pane.session = { agent: "codex", source: "herdr:codex", kind: "id", value: "other" };
+    return { threadId: "original", model: null, context: null };
+  });
+  try {
+    await expect(submit()).rejects.toMatchObject({ code: "pending_target_changed" });
+    expect(prompted()).toBe(false);
+  } finally { status.mockRestore(); }
+});
+
 it("never pastes a selected turn that Codex refused or did not acknowledge", async () => {
   const session = { agent: "codex", source: "ovis:codex", kind: "id", value: "thread", selection: "first" };
   pane = { agent: "codex", argv: ["codex"], session };

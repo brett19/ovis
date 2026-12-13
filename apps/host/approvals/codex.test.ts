@@ -648,8 +648,10 @@ describe("Ovis on the pane's Codex server", () => {
     servers.foreground("w1:p1", 123, argv);
     expect((await servers.conversations("w1:p1", argv))).toEqual([{ threadId: "two", path: "two.jsonl", running: false }]);
     expect(servedSelection("w1:p1")?.threadId).toBe("two");
+    expect(await servedTurn("w1:p1", "two", "stay here", crypto.randomUUID(), () => false)).toBe("unsent");
     viewer.request(JSON.stringify({ method: "thread/resume", id: 2, params: { threadId: "one" } }));
     expect(servedSelection("w1:p1")).toBeNull();
+    expect(await servedTurn("w1:p1", "two", "stay here", crypto.randomUUID(), () => false)).toBe("changed");
     expect(await servers.conversations("w1:p1", argv)).toBe("unknown");
   });
 
@@ -683,12 +685,14 @@ describe("Ovis on the pane's Codex server", () => {
   });
 
   it("does not publish an initial guess or rotate on a duplicate notification or a subagent turn", async () => {
-    const { codex, servers } = launched("0.177.3", ["t1"]);
+    const { codex, servers, program } = launched("0.177.3", ["t1"]);
     codex.resumeWith("t1", { id: "t1", status: { type: "idle" } });
     await codex.next(message => message["method"] === "thread/resume");
     await read(codex);
     expect(servedStatus("w1:p1")?.threadId).toBe("t1");
     expect(servedSelection("w1:p1")).toBeNull();
+    expect(servedStatus("w1:p1", "message")).toBeNull();
+    expect(servers.steerTarget("w1:p1", ["codex", "--remote", `unix://${join(dirname(program), "codex.sock")}`])).toBeNull();
     codex.send({ method: "turn/started", params: { threadId: "t1", turn: { id: "u" } } });
     await read(codex);
     const original = servedSelection("w1:p1");
@@ -985,6 +989,51 @@ describe("Ovis on the pane's Codex server", () => {
     expect(await result).toBe(reply === "matching reply" ? "accepted" : "unknown");
   });
 
+  it.each<[string, "changed" | "unknown"]>([
+    ["expected active turn id `turn` but found `turn-b`", "changed"],
+    ["no active turn to steer", "changed"],
+    ["failed to steer turn: internal", "unknown"],
+    ["no active turn to steer: internal", "unknown"],
+    ["expected active turn id missing from response", "unknown"],
+    ["expected active turn id `other` but found `turn-b`", "unknown"],
+    ["expected active turn id `turn` but found `turn`", "unknown"],
+    ["expected active turn id `turn` but found ``", "unknown"],
+    ["expected active turn id `turn` but found `turn-b` and failed", "unknown"],
+  ])("distinguishes a refused steer from an unconfirmed one: %s", async (message, outcome) => {
+    const { codex, servers, program } = launched("0.177.4", ["t1"]);
+    await running(codex);
+    codex.send({ method: "turn/started", params: { threadId: "t1", turn: { id: "turn" } } });
+    await read(codex);
+    const target = servers.steerTarget("w1:p1", ["codex", "--remote", `unix://${join(dirname(program), "codex.sock")}`])!;
+    const result = target.send("late", crypto.randomUUID(), async () => {}, () => {});
+    const steer = await request(codex, "turn/steer");
+    codex.send({ id: steer.id, error: { code: -32600, message } });
+    expect(await result).toBe(outcome);
+  });
+
+  it.each(["connection closed", "only original loaded", "another loaded", "another selected"])("checks a captured steer target after the turn ends: %s", async scenario => {
+    const loaded = ["t1"];
+    const { codex, servers, program } = launched("0.177.4", loaded);
+    await running(codex);
+    codex.send({ method: "turn/started", params: { threadId: "t1", turn: { id: "turn" } } });
+    await read(codex);
+    const target = servers.steerTarget("w1:p1", ["codex", "--remote", `unix://${join(dirname(program), "codex.sock")}`])!;
+    if (scenario === "connection closed") {
+      const turn = await servedTurn("w1:p1", "t1", "x", crypto.randomUUID(), () => false);
+      if (typeof turn === "string") throw new Error(`no running turn: ${turn}`);
+      codex.drop();
+      expect(await turn.over).toBe(false);
+    } else {
+      codex.send({ method: "turn/completed", params: { threadId: "t1", turn: { id: "turn", status: "completed" } } });
+      if (scenario === "another loaded") loaded.push("t2");
+      if (scenario === "another selected") codex.send({ method: "thread/started", params: { thread: { id: "t2" } } });
+      await read(codex);
+    }
+    const result = await target.send("late", crypto.randomUUID(), async () => {}, () => { throw new Error("unexpected write"); });
+    expect(result).toBe(scenario === "only original loaded" ? "unsent" : "changed");
+    expect(codex.received.some(message => message["method"] === "turn/steer")).toBe(false);
+  });
+
   describe("a chat message as a new turn of the pane's own thread", () => {
     /**
      * Codex 0.171.0's turn/start as a second client sent it on the idle thread of a real TUI (codex --remote) whose
@@ -1103,10 +1152,10 @@ describe("Ovis on the pane's Codex server", () => {
       expect(servedWaitsOnNone("w1:p1")).toBe(false);
     });
 
-    it.each(["another thread is loaded", "the sender may no longer write"])("sends nothing when %s", async (scenario) => {
+    it.each<[string, "changed" | "unsent"]>([["another thread is loaded", "changed"], ["the sender may no longer write", "unsent"]])("sends nothing when %s", async (scenario, outcome) => {
       const codex = await atRest(scenario === "another thread is loaded" ? [THREAD, "other"] : [THREAD]);
       const sent = send(() => scenario !== "the sender may no longer write");
-      expect(await sent).toBe("unsent");
+      expect(await sent).toBe(outcome);
       expect(codex.received.some((message) => message["method"] === "turn/start")).toBe(false);
     });
 
@@ -1206,9 +1255,31 @@ describe("Ovis on the pane's Codex server", () => {
       expect(await turn.over).toBe(true);
     });
 
-    it("names no running turn of a thread the TUI may have left for another one it loaded", async () => {
+    it("holds a send when a second main thread is loaded while the first runs", async () => {
       const codex = await atRest([THREAD, "other"]);
       codex.send(begins("u1"));
+      await read(codex);
+      expect(await send()).toBe("changed");
+      expect(codex.received.filter((message) => message["method"] === "turn/start")).toHaveLength(0);
+    });
+
+    it.each(["the connection ends", "the thread changes"])("holds a bound message if %s before turn/start", async scenario => {
+      const codex = await atRest();
+      if (scenario === "the connection ends") {
+        codex.drop();
+        await codex.closed;
+      } else {
+        codex.send({ method: "thread/started", params: { thread: { id: "other" } } });
+        await read(codex);
+      }
+      let asked = false;
+      expect(await send(() => { asked = true; return true; })).toBe("changed");
+      expect(asked).toBe(false);
+    });
+
+    it("allows a typed fallback on its own thread while a question waits", async () => {
+      const codex = await atRest();
+      codex.send({ id: 41, method: "item/tool/requestUserInput", params: { threadId: THREAD, turnId: "u1", itemId: "i", isBlocking: true, questions: [{ id: "q", header: "Q", question: "Which?", options: null }] } });
       await read(codex);
       expect(await send()).toBe("unsent");
     });
