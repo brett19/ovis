@@ -1,4 +1,4 @@
-import "./platform/adopt-legacy-env.ts";
+import { legacyLaunch } from "./platform/adopt-legacy-env.ts";
 import { dropDesktopOwnerFd } from "./account/local-confirm.ts";
 import { mkdirSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -15,7 +15,7 @@ import { stateFolderRefusal } from "./platform/state-folder.ts";
 import { updateChannel, Updater, type Release } from "./services/updates/updater.ts";
 import { boundedStop, installMissingRustHost } from "./services/updates/rust-host-install.ts";
 
-export async function runSupervisor(root = ROOT) {
+export async function runSupervisor(root = legacyLaunch?.root ?? ROOT) {
   // the desktop app's confirm channel is the server's alone: never passed on, never held by a child of this one
   dropDesktopOwnerFd(process.argv);
   root = resolve(root);
@@ -41,7 +41,9 @@ export async function runSupervisor(root = ROOT) {
   }
   const appStateDir = resolve(given);
   const socketPath = resolve(herdrSocketPath());
-  const stateDir = updateStateDir(root, port, appStateDir);
+  // a launcher from before the rename takes a release only when current.json records it under its own spelling of the
+  // state dir: the releases go there, the server's own state stays in appStateDir (#6546)
+  const stateDir = updateStateDir(root, port, legacyLaunch?.stateDir ?? appStateDir);
   mkdirSync(stateDir, { recursive: true, mode: 0o700 });
   // An update's supervisor that the TypeScript launcher of a checkout from before the Rust launcher started (this
   // version's own managed.ts says OVIS_TS_LAUNCHER): that checkout's start and stop are its version's until herdr
