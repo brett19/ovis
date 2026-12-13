@@ -7,6 +7,8 @@ import { PI_ASK_BRIDGE_DIRECTORY, PI_ASK_EVENTS } from "../../../packages/protoc
 import type { HerdrPane, ServerMessage, SessionSnapshot } from "../../../packages/protocol/protocol.ts";
 import { answerPiAskUser, bindPiAsk, piAskUserPrompt } from "../agents/pi/pi-ask-bridge.ts";
 import * as pi from "../agents/pi/pi.ts";
+import * as receipts from "../agents/pi/pi-delivery.ts";
+import { piHandoff } from "./pi-handoff.fake.ts";
 import * as client from "../herdr/client.ts";
 import { createPiAskBridge } from "../integrations/pi-ask.ts";
 import { paneConversation, toolOutput } from "../panes/conversation.ts";
@@ -42,9 +44,13 @@ async function fixture() {
   const a = message("A", "prompt", "assistant"), b = message("B", "prompt", "assistant");
   writeFileSync(path, [{ type: "session", version: 3, id: "header" }, prompt, a, b].map(line).join(""));
   let branch: Array<{ id: string }> = [];
+  let missing = false;
   const select = async (...entries: Array<{ id: string }>) => {
     branch = entries.length ? [prompt, ...entries] : [];
-    await bridge.start({ hasUI: true, sessionManager: { getSessionFile: () => path, getBranch: () => branch } });
+    await bridge.start({ hasUI: true, sessionManager: { getSessionFile: () => path, getBranch: () => {
+      if (missing) throw new Error("branch unavailable");
+      return branch;
+    } } });
   };
   await select(a);
   const processes = [{ pid: 41001, name: "pi", argv: ["pi"] }];
@@ -57,7 +63,7 @@ async function fixture() {
   spyOn(birth, "processStartedAtAsync").mockResolvedValue(1000);
   spyOn(client, "paneProcessInfo").mockResolvedValue({ pane_id: "p", shell_pid: 41000, foreground_processes: processes });
   const resolve = pi.piTranscriptPath;
-  const f = { a, b, path, bus, select, pane, snapshot, leaf: () => branch.at(-1)?.id,
+  const f = { a, b, path, bus, select, pane, snapshot, leaf: () => branch.at(-1)?.id, missing: () => { missing = true; },
     add: (entry: { id: string }) => branch.push(entry), after: async () => {}, checked: false };
   spyOn(pi, "piTranscriptPath").mockImplementation(async (id, dir, opts) => {
     const found = await resolve(id, dir, {
@@ -72,6 +78,7 @@ async function fixture() {
 
 unix.each(["paste", "Enter", "ABA", "active receipt", "abandoned receipt", "early switch", "during paste",
   "admission", "admission ABA", "cold", "connected paste", "connected Enter", "connected Enter ABA",
+  "capture retry", "append at final check", "append before Enter", "sibling last",
   "immediate admission", "immediate connected paste", "immediate connected Enter", "immediate stable", "immediate cold"])(
   "queued Pi %s", async (mode) => {
     const f = await fixture();
@@ -103,33 +110,46 @@ unix.each(["paste", "Enter", "ABA", "active receipt", "abandoned receipt", "earl
       await f.select(f.b);
       if (mode.endsWith("ABA")) await f.select(f.a);
     };
+    let advanced = false;
+    const advance = message("C", "A", "assistant");
+    if (mode === "capture retry") {
+      const capture = receipts.capturePiDeliveryAnchorRetrying;
+      spyOn(receipts, "capturePiDeliveryAnchorRetrying").mockImplementation(async path => {
+        if (advanced) return capture(path);
+        appendFileSync(path, line(advance).slice(0, -1));
+        const run = capture(path);
+        queueMicrotask(() => { appendFileSync(path, "\n"); f.add(advance); advanced = true; });
+        return run;
+      });
+    }
     spyOn(client, "paneRead").mockImplementation(async () => {
+      if (f.checked && (mode === "append at final check" && !writes.length || mode === "append before Enter" && writes.length === 1)) {
+        f.after = async () => {
+          if (!advanced) { appendFileSync(f.path, line(advance)); f.add(advance); advanced = true; }
+        };
+      }
       if (!switched && f.checked && (mode === "paste" && !writes.length || (mode === "Enter" || mode === "ABA") && writes.length === 1)) {
         await navigate();
       }
       f.checked = false;
       return { text: "" } as Awaited<ReturnType<typeof client.paneRead>>;
     });
-    const permit = async (guard?: () => boolean, confirm?: () => Promise<boolean>) => {
-      if ((confirm && !await confirm()) || (guard && !guard())) throw new client.HerdrError("cancelled", "refused");
-    };
-    spyOn(client, "paneSendText").mockImplementation(async (_pane, _text, _socket, guard, confirm) => {
-      if (mode.includes("connected paste")) await navigate();
-      await permit(guard, confirm);
-      writes.push(`paste:${f.leaf()}`);
-      if (mode === "during paste") await f.select(f.b);
-    });
-    spyOn(client, "paneSendKeys").mockImplementation(async (_pane, keys, _socket, guard, confirm) => {
-      if (mode.includes("connected Enter")) await navigate();
-      await permit(guard, confirm);
-      writes.push(`${keys.join(",")}:${f.leaf()}`);
-      if (mode.endsWith("receipt")) {
-        const live = mode === "active receipt";
-        const entry = message("FOLLOWUP", live ? "A" : "B", "user");
+    const append = mode.startsWith("append") || mode === "capture retry";
+    const track = append || mode.endsWith("receipt") || mode === "sibling last";
+    cleanup.push(piHandoff(f.path, {
+      async attach() {
+        if (mode.includes("connected paste") && !writes.length || mode.includes("connected Enter") && writes.length === 1) await navigate();
+      },
+      write(enter) {
+        writes.push(`${enter ? "Enter" : "paste"}:${f.leaf()}`);
+        if (!enter && mode === "during paste") void f.select(f.b);
+        if (!enter || !track) return;
+        const entry = message("FOLLOWUP", mode === "abandoned receipt" ? "B" : f.leaf() ?? null, "user");
         appendFileSync(f.path, line(entry));
-        if (live) f.add(entry);
-      }
-    });
+        if (mode !== "abandoned receipt") f.add(entry);
+        if (mode === "sibling last") appendFileSync(f.path, line(message("other", "B", "assistant")));
+      },
+    }));
     if (mode.includes("admission") || mode.endsWith("cold")) {
       const gate = Promise.withResolvers<void>();
       tail = gate.promise;
@@ -151,10 +171,13 @@ unix.each(["paste", "Enter", "ABA", "active receipt", "abandoned receipt", "earl
     delivery.drainPending("p");
     await serialize("p", () => {});
     await serialize("p", () => {});
-    if (mode.endsWith("receipt") || mode === "immediate stable") {
-      expect(writes).toEqual(["paste:A", "Enter:A"]);
+    if (track || mode === "immediate stable") {
+      if (append) expect(advanced).toBe(true);
+      expect(writes).toHaveLength(2);
+      if (!append) expect(writes).toEqual(["paste:A", "Enter:A"]);
+      await delivery.reconcilePiDeliveries("p");
       const outcomes = frames.flatMap(frame => frame.type === "pending-messages" ? (frame.removed ?? []).map(x => x.outcome) : []);
-      expect(outcomes.includes("consumed")).toBe(mode === "active receipt");
+      expect(outcomes.includes("consumed")).toBe(track && mode !== "abandoned receipt");
     } else {
       if (mode !== "early switch" && mode !== "during paste") expect(switched).toBe(true);
       expect(writes).toEqual(mode.includes("Enter") || mode === "ABA" || mode === "during paste" ? ["paste:A"] : []);
@@ -214,15 +237,22 @@ unix("A-B-A and replay of identical started event invalidates the old Pi card", 
   expect(sent).toEqual([]);
   expect(reply.response.status).toBe(409);
   // The switch could also occur after the host's rebind but before the socket receives the request.
-  const submit = async (generation: string) => (await fetch("http://localhost/v1/submit", {
+  const submit = async (generation?: string) => (await fetch("http://localhost/v1/submit", {
     unix: bound.socket, method: "POST", body: JSON.stringify({
       flowId: started.flowId, createdAt: started.createdAt, sessionFile: bound.sessionFile, generation, response: { kind: "cancel" },
     }),
   })).json();
   expect(await submit(bound.generation)).toMatchObject({ ok: false, error: "flow_not_found" });
+  expect(await submit()).toMatchObject({ ok: false, error: "flow_not_found" });
   expect(sent).toEqual([]);
   const current = await pi.piTranscriptPath("p");
   if (!current || !("path" in current) || !current.selection) throw new Error("Missing live selection");
   expect(await submit(current.selection.generation)).toEqual({ ok: true });
   expect(sent).toEqual([{ kind: "cancel" }]);
+  await f.select(f.b);
+  await f.select(f.a, call);
+  f.bus.emit(PI_ASK_EVENTS.started, started);
+  f.missing();
+  expect(await submit()).toMatchObject({ ok: false, error: "flow_not_found" });
+  expect(sent).toHaveLength(1);
 });
