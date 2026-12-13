@@ -838,8 +838,8 @@ export function App() {
           paneDragLeave={paneDragLeave} paneDrop={paneDrop} dividers={dividers} resizeDivider={resizeDivider} gridPreview={gridPreview} actions={actions}
           tabsInHeader={tabsInHeader} tabSheet={tabSheet} closeTabSheet={closeTabSheet} classicStripInHeader={classicStripInHeader} paneHeadInMore={paneHeadInMore}
           paneSplit={paneSplit} />}
+        {prompts.length > 0 && <RelayPairingPrompt pairings={prompts} onDecided={rereadOwnJoins} />}
         <NoticeSlot>
-          {prompts.length > 0 && <RelayPairingPrompt pairings={prompts} onDecided={rereadOwnJoins} />}
           <RemotePairingPrompt pairings={remotePairings} pcName={machines.find((machine) => machine.id === "local")?.name} />
           {/* The PC's pending-redemptions stream owns the list; a decline response can arrive after a newer event. */}
           <PendingKeys pending={ownWindow ? [] : pendingKeys} onDecline={(id) => { void declinePendingKey(id).catch((error: unknown) => console.warn("Ovis: the device was not declined", error instanceof Error ? error.name : error)); }} />

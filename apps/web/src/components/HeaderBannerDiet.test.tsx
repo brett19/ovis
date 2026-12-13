@@ -4,13 +4,22 @@ import { act, createElement } from "react";
 import type { HerdrPane, SessionSnapshot } from "../../../../packages/protocol/protocol.ts";
 import { AppLayoutContext, appLayoutOf } from "../lib/machineContext.tsx";
 import { openPage, type Page } from "../lib/page.fixture.ts";
+import { withoutTabTwins } from "../lib/paneCanvas.ts";
 import { SettingsProvider } from "../lib/settings.ts";
 import { BACK_QUERY } from "../lib/sheetHistory.ts";
+import { useLayoutNotice } from "../lib/useLayoutNotice.ts";
+import { DeviceRemovedNotice } from "./DevicePairedNotice.tsx";
 import { NoticeSlot } from "./NoticeSlot.tsx";
-import { PaneCanvas } from "./PaneCanvas.tsx";
+import { PaneCanvas, type PaneActions } from "./PaneCanvas.tsx";
+import { PendingKeys } from "./PendingKeys.tsx";
+import { RelayPairingPrompt } from "./RelayPairingPrompt.tsx";
 
 const stylesCss = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
 const paneCanvasCss = readFileSync(new URL("./PaneCanvas.css", import.meta.url), "utf8");
+const noticeSlotCss = readFileSync(new URL("./NoticeSlot.css", import.meta.url), "utf8");
+const relayPairingCss = readFileSync(new URL("./RelayPairingPrompt.css", import.meta.url), "utf8");
+const updateControlsCss = readFileSync(new URL("./UpdateControls.css", import.meta.url), "utf8");
+const pushHealthCss = readFileSync(new URL("./PushHealthNotice.css", import.meta.url), "utf8");
 const appTsx = readFileSync(new URL("../App.tsx", import.meta.url), "utf8");
 
 const TUI = appLayoutOf({ version: "0.9.5", protocol: 22 });
@@ -58,7 +67,13 @@ describe("header and banner diet", () => {
     Object.defineProperty(page.window, "cancelAnimationFrame", { configurable: true, value: () => {} });
     Object.defineProperty(page.window.navigator, "platform", { configurable: true, value: "Linux" });
     Object.defineProperty(page.window.document, "visibilityState", { configurable: true, value: "visible" });
-    for (const [key, value] of Object.entries({ localStorage: page.window.localStorage, HTMLElement: page.window.HTMLElement })) {
+    for (const [key, value] of Object.entries({
+      localStorage: page.window.localStorage,
+      HTMLElement: page.window.HTMLElement,
+      Node: page.window.Node,
+      Element: page.window.Element,
+      MutationObserver: page.window.MutationObserver,
+    })) {
       descriptors.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
       Object.defineProperty(globalThis, key, { configurable: true, value });
     }
@@ -133,5 +148,135 @@ describe("header and banner diet", () => {
     expect(page.container.querySelector(".n1")?.hasAttribute("data-notice-folded")).toBe(false);
     expect(page.container.querySelector(".n2")?.hasAttribute("data-notice-folded")).toBe(false);
     expect(page.container.querySelector(".n3")?.hasAttribute("data-notice-folded")).toBe(false);
+  });
+
+  it("promotes a newly arrived timed RelayPairingPrompt to the active slot instead of folding it", async () => {
+    const style = page.window.document.createElement("style");
+    style.textContent = `${relayPairingCss}\n${noticeSlotCss}`;
+    page.window.document.head.appendChild(style);
+
+    const events = ["A", "B"].map((label) => ({ type: "device-removed" as const, device_id: `dev-${label}`, label, event_id: label, removed_at: new Date().toISOString() }));
+    const pairing = { id: "incoming", digits: "123456", label: "Tablet", left_ms: 30_000, expires_at: new Date(Date.now() + 30_000).toISOString() };
+
+    const render = (arrived: boolean) =>
+      page.render(createElement(SettingsProvider, null, createElement(NoticeSlot, null,
+        arrived && createElement(RelayPairingPrompt, { pairings: [pairing] }),
+        createElement(DeviceRemovedNotice, { events, onDismiss: () => {} }),
+      )));
+
+    await render(false);
+    await act(async () => {
+      page.container.querySelector<HTMLButtonElement>('button[aria-label="Next notice"]')!.click();
+    });
+    expect(page.container.querySelector(".notice-slot-counter")?.textContent).toBe("2 / 2");
+
+    await render(true);
+    const layer = page.container.querySelector<HTMLElement>(".relay-pairing-layer")!;
+    expect(layer).not.toBeNull();
+    expect(layer.hasAttribute("data-notice-folded")).toBe(false);
+    expect(page.window.getComputedStyle(layer as never).display).not.toBe("none");
+    expect(page.container.querySelector(".notice-slot-counter")?.textContent).toBe("1 / 3");
+  });
+
+  it("promotes a newly arrived layout alert and never auto-expires it while folded", async () => {
+    const style = page.window.document.createElement("style");
+    style.textContent = noticeSlotCss;
+    page.window.document.head.appendChild(style);
+
+    const pendingTimers: Array<() => void> = [];
+    const origSetTimeout = page.window.setTimeout.bind(page.window);
+    Object.defineProperty(page.window, "setTimeout", {
+      configurable: true,
+      value: (fn: () => void, ms?: number, ...args: unknown[]) => {
+        if (ms === 6000) {
+          pendingTimers.push(fn);
+          return pendingTimers.length + 10_000;
+        }
+        return origSetTimeout(fn, ms, ...args);
+      },
+    });
+
+    let notify: (msg: string | null) => void = () => {};
+    function Harness() {
+      const { layoutNotice, setLayoutNotice } = useLayoutNotice();
+      notify = setLayoutNotice;
+      return createElement(NoticeSlot, null,
+        createElement(PendingKeys, { pending: [{ id: "1", label: "Waiting", fingerprint: "ABC", via: "relay" as const, redeemed_at: new Date().toISOString(), slots: { used: 1, of: 5 } }], onDecline: () => {} }),
+        layoutNotice && createElement("p", { className: "pane-notice", role: "alert" }, layoutNotice),
+      );
+    }
+
+    await page.render(createElement(SettingsProvider, null, createElement(Harness)));
+    await act(async () => { notify("Move failed: different tabs"); });
+
+    const alert = page.container.querySelector<HTMLElement>(".pane-notice")!;
+    expect(alert).not.toBeNull();
+    expect(alert.hasAttribute("data-notice-folded")).toBe(false);
+    expect(page.window.getComputedStyle(alert as never).display).not.toBe("none");
+    expect(page.container.querySelector(".notice-slot-counter")?.textContent).toBe("2 / 2");
+
+    // Fold the alert by stepping back to PendingKeys; firing the 6s timer while folded must not clear it.
+    await act(async () => {
+      page.container.querySelector<HTMLButtonElement>('button[aria-label="Previous notice"]')!.click();
+    });
+    expect(alert.getAttribute("data-notice-folded")).toBe("true");
+    expect(pendingTimers.length).toBeGreaterThan(0);
+    await act(async () => { pendingTimers.shift()!(); });
+    expect(page.container.querySelector(".pane-notice")).not.toBeNull();
+
+    // Once unfolded again, the rescheduled 6s timer clears it cleanly.
+    await act(async () => {
+      page.container.querySelector<HTMLButtonElement>('button[aria-label="Next notice"]')!.click();
+    });
+    expect(page.container.querySelector(".pane-notice")?.hasAttribute("data-notice-folded")).toBe(false);
+    expect(pendingTimers.length).toBeGreaterThan(0);
+    await act(async () => { pendingTimers.shift()!(); });
+    expect(page.container.querySelector(".pane-notice")).toBeNull();
+  });
+
+  it("keeps New terminal and New tab with agent in More on a cramped 390x610 phone with one tab and one pane", async () => {
+    page.window.happyDOM.setViewport({ width: 390, height: 610 });
+    Object.defineProperty(page.window, "matchMedia", {
+      configurable: true,
+      value: (query: string) => ({
+        matches: query.includes("max-height: 640px") || query.includes("max-width: 768px"),
+        addEventListener() {},
+        removeEventListener() {},
+      }),
+    });
+    const actionsRef: { current: PaneActions | null } = { current: null };
+    await page.render(createElement(SettingsProvider, null, createElement(AppLayoutContext.Provider, { value: TUI },
+      createElement(PaneCanvas, {
+        snapshot: singleSnapshot,
+        pane: singleSnapshot.panes[0]!,
+        selectedPaneId: "p1",
+        actionsRef,
+        tabsInHeader: false,
+        headInMore: true,
+        onNewTab: () => {},
+        onNewTerminal: async () => {},
+        onSelect: () => {},
+        onChanged: () => {},
+        renderPane: () => null,
+      }))));
+    const items = actionsRef.current!(singleSnapshot.panes[0]!, { includeTabRow: true });
+    const ids = withoutTabTwins(items, items, true).map((item) => item.id);
+    expect(ids).toContain("new-terminal");
+    expect(ids).toContain("new-agent-tab");
+  });
+
+  it("hides a folded failed PushHealthNotice on phone widths despite PushHealthNotice.css display:grid", async () => {
+    page.window.happyDOM.setViewport({ width: 390, height: 610 });
+    const style = page.window.document.createElement("style");
+    style.textContent = `${updateControlsCss}\n${pushHealthCss}\n${noticeSlotCss}`;
+    page.window.document.head.appendChild(style);
+
+    await page.render(createElement(SettingsProvider, null, createElement(NoticeSlot, null,
+      createElement("div", { className: "update-notice" }, "notice"),
+      createElement("div", { className: "update-notice is-line is-alerts is-failure" }, "failed"),
+    )));
+    const failed = page.container.querySelector<HTMLElement>(".is-failure")!;
+    expect(failed.getAttribute("data-notice-folded")).toBe("true");
+    expect(page.window.getComputedStyle(failed as never).display).toBe("none");
   });
 });

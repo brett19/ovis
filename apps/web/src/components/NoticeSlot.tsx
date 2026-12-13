@@ -7,14 +7,36 @@ interface NoticeSlotProps {
   readonly children: ReactNode;
 }
 
+const URGENT_NOTICE_SELECTOR = [
+  '[role="alert"]',
+  "[data-notice-urgent]",
+  ".relay-pairing-layer",
+  '[data-testid="relay-pairing-prompt"]',
+  ".relay-pairing-left",
+  ".pending-keys",
+  "[data-unconfirmed-pc]",
+  '[data-testid="security-notice"]',
+  "[data-restore-held]",
+  ".pane-notice",
+  ".is-exposed",
+  ".is-failure",
+].join(", ");
+
+function isUrgentNotice(node: HTMLElement): boolean {
+  return node.matches(URGENT_NOTICE_SELECTOR) || node.querySelector(URGENT_NOTICE_SELECTOR) !== null;
+}
+
 /**
  * Consolidates pane-column notices into one compact toast/status slot so multiple active notices
  * never stack into a banner wall above the terminal/chat pane while keeping every message and
- * action reachable via cycling or expanding.
+ * action reachable via cycling or expanding. Any newly arrived urgent, timed, or error notice
+ * takes the active slot immediately so time-sensitive decisions and alerts are never hidden.
  */
 export function NoticeSlot({ children }: NoticeSlotProps) {
   const t = useT();
   const itemsRef = useRef<HTMLDivElement>(null);
+  const seenRef = useRef<WeakSet<HTMLElement>>(new WeakSet());
+  const initializedRef = useRef(false);
   const [count, setCount] = useState(0);
   const [index, setIndex] = useState(0);
   const [expanded, setExpanded] = useState(false);
@@ -26,10 +48,27 @@ export function NoticeSlot({ children }: NoticeSlotProps) {
     const nextCount = nodes.length;
     setCount((prev) => (prev === nextCount ? prev : nextCount));
     if (nextCount <= 1 && isExpanded) setExpanded(false);
-    const clamped = nextCount === 0 ? 0 : Math.min(currentIndex, nextCount - 1);
-    if (clamped !== currentIndex) setIndex(clamped);
+
+    let urgentArrival = -1;
+    if (initializedRef.current) {
+      for (let i = 0; i < nodes.length; i += 1) {
+        if (!seenRef.current.has(nodes[i]!) && isUrgentNotice(nodes[i]!)) {
+          urgentArrival = i;
+          break;
+        }
+      }
+    }
+    for (const node of nodes) seenRef.current.add(node);
+    initializedRef.current = true;
+
+    const targetIndex = urgentArrival >= 0
+      ? urgentArrival
+      : nextCount === 0
+        ? 0
+        : Math.min(currentIndex, nextCount - 1);
+    if (targetIndex !== currentIndex) setIndex(targetIndex);
     for (let i = 0; i < nodes.length; i += 1) {
-      const folded = !isExpanded && i !== clamped;
+      const folded = !isExpanded && i !== targetIndex;
       if (folded) nodes[i]!.setAttribute("data-notice-folded", "true");
       else nodes[i]!.removeAttribute("data-notice-folded");
     }

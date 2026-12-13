@@ -25,7 +25,9 @@
   min-width: 0;
 }
 
-.notice-slot-items > [data-notice-folded="true"] {
+/* Specificity (0, 5, 0) ensures folded notices stay hidden even when a notice stylesheet
+   sets display: grid with multi-class selectors (e.g. PushHealthNotice.css on phones). */
+.notice-slot.notice-slot:not([data-expanded="true"]) > .notice-slot-items > [data-notice-folded="true"] {
   display: none;
 }
 
@@ -83,6 +85,21 @@
   .notice-slot-toggle:hover {
     background: var(--bg-hover);
     color: var(--text-strong);
+  }
+}
+
+@media (max-width: 768px) {
+  .notice-slot {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
+  }
+
+  .notice-slot-controls {
+    justify-content: flex-end;
+    padding: var(--space-1) var(--space-3);
+    border-top: var(--hairline) solid var(--border);
+    background: var(--bg-elevated);
   }
 }
 
