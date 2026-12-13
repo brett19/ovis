@@ -60,7 +60,7 @@
   cursor: pointer;
 }
 
-.sidebar-rail-item svg {
+.sidebar-rail-item > svg {
   width: var(--icon-size-md);
   height: var(--icon-size-md);
 }
@@ -91,26 +91,62 @@
   cursor: default;
 }
 
-.sidebar-rail-dot {
+.sidebar-rail-status {
   position: absolute;
-  right: var(--space-1);
-  bottom: var(--space-1);
+  right: calc(var(--hairline) * 2);
+  bottom: calc(var(--hairline) * 2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--icon-size-xs);
+  height: var(--icon-size-xs);
+  padding: 0 calc(var(--hairline) * 2);
+  border-radius: var(--radius-pill);
+  background: var(--bg-nav);
+  box-shadow: 0 0 0 var(--hairline) var(--bg-nav);
+  pointer-events: none;
+}
+
+.sidebar-rail-item[aria-current="true"] .sidebar-rail-status {
+  background: var(--bg-hover);
+  box-shadow: 0 0 0 var(--hairline) var(--bg-hover);
+}
+
+.sidebar-rail-status[data-status="working"],
+.sidebar-rail-status[data-status="waiting"] {
+  color: var(--status-working);
+}
+
+.sidebar-rail-status[data-status="blocked"],
+.sidebar-rail-status[data-status="failed"] {
+  color: var(--status-blocked);
+}
+
+.sidebar-rail-status[data-status="done"] {
+  color: var(--status-done);
+}
+
+.sidebar-rail-status .sidebar-status-dot {
   width: var(--dot-size-sm);
   height: var(--dot-size-sm);
-  border-radius: var(--radius-pill);
-  box-shadow: 0 0 0 calc(var(--hairline) * 1.5) var(--bg-nav);
 }
 
-.sidebar-rail-dot[data-status="working"] {
-  background: var(--status-working);
+.sidebar-rail-status[data-status="done"] > .sidebar-status-dot {
+  width: var(--space-1);
+  height: var(--space-2);
+  margin-top: calc(-1 * var(--hairline));
 }
 
-.sidebar-rail-dot[data-status="blocked"] {
-  background: var(--status-blocked);
+.sidebar-rail-status .sidebar-status-mark,
+.sidebar-rail-status .sidebar-status-glyph {
+  font-size: var(--fs-2xs);
+  font-weight: var(--fw-bold);
+  line-height: 1;
 }
 
-.sidebar-rail-dot[data-status="done"] {
-  background: var(--status-done);
+.sidebar-rail-status[data-status="failed"] > .sidebar-status-alert {
+  width: var(--icon-size-xs);
+  height: var(--icon-size-xs);
 }
 
 @media (max-width: 768px) {

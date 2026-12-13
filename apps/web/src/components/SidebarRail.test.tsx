@@ -85,14 +85,14 @@ describe("collapsible sidebar icon rail", () => {
     expect(nav).not.toBeNull();
     const listButtons = [...nav.querySelectorAll<HTMLButtonElement>(".sidebar-rail-list .sidebar-rail-item")];
     expect(listButtons.map((b) => b.getAttribute("aria-label"))).toEqual([
-      "Idempotent payments · checkout-api",
-      "export-guard · checkout-api",
-      "cli-tools",
+      "Idempotent payments · checkout-api · workstation · Agent Working",
+      "export-guard · checkout-api · workstation · Agent Needs you",
+      "shell · cli-tools · workstation",
     ]);
     expect(listButtons[0]!.getAttribute("aria-current")).toBe("true");
-    expect(listButtons[0]!.querySelector('.sidebar-rail-dot[data-status="working"]')).not.toBeNull();
-    expect(listButtons[1]!.querySelector('.sidebar-rail-dot[data-status="blocked"]')).not.toBeNull();
-    expect(listButtons[2]!.querySelector(".sidebar-rail-dot")).toBeNull();
+    expect(listButtons[0]!.querySelector('.sidebar-rail-status[data-status="working"]')).not.toBeNull();
+    expect(listButtons[1]!.querySelector('.sidebar-rail-status[data-status="blocked"]')).not.toBeNull();
+    expect(listButtons[2]!.querySelector(".sidebar-rail-status")).toBeNull();
 
     await act(async () => {
       nav.querySelector<HTMLButtonElement>('button[aria-label="Show workspace list"]')!.click();
@@ -103,5 +103,132 @@ describe("collapsible sidebar icon rail", () => {
       nav.querySelector<HTMLButtonElement>('button[aria-label="Settings"]')!.click();
     });
     expect(events).toEqual(["expand", "new", "select:local:p2", "select:local:p3", "palette", "settings"]);
+  });
+
+  it("disables reconnecting PC entries, suppresses live badges on offline snapshots, and includes PC names in accessible names", async () => {
+    const selected: string[] = [];
+    const twinSnapshot: SessionSnapshot = {
+      protocol: 22, version: "test", agents: [],
+      workspaces: [{ workspace_id: "w1", label: "checkout-api", active_tab_id: "w1:t1", number: 1, tab_count: 1, pane_count: 1, focused: true, agent_status: "blocked", worktree: null }],
+      tabs: [{ tab_id: "w1:t1", workspace_id: "w1", label: "", number: 1, pane_count: 1, focused: true, agent_status: "blocked" }],
+      panes: [makePane("p1", "w1", "export-guard", "codex", "blocked")],
+      layouts: [],
+    };
+    const twoMachines: Machine[] = [
+      { id: "local", name: "workstation", kind: "local", enabled: true, state: "connected", error: null, snapshot: twinSnapshot } as Machine,
+      { id: "studio", name: "studio", kind: "relay", enabled: true, state: "connected", error: null, snapshot: twinSnapshot } as Machine,
+      { id: "laptop", name: "laptop", kind: "relay", enabled: true, state: "reconnecting", error: null, snapshot: twinSnapshot } as Machine,
+    ];
+    await page.render(createElement(SettingsProvider, null, createElement(SidebarRail, {
+      machines: twoMachines,
+      selectedMachineId: "local",
+      selectedPaneId: "p1",
+      activity,
+      newDisabled: false,
+      onExpand: () => {},
+      onNew: () => {},
+      onSelect: (machineId, paneId) => selected.push(`${machineId}:${paneId}`),
+      onPalette: () => {},
+      onSettings: () => {},
+    })));
+
+    const buttons = [...page.container.querySelectorAll<HTMLButtonElement>(".sidebar-rail-list .sidebar-rail-item")];
+    expect(buttons).toHaveLength(3);
+    const [liveBtn, secondLiveBtn, offlineBtn] = buttons;
+    expect(liveBtn!.disabled).toBe(false);
+    expect(secondLiveBtn!.disabled).toBe(false);
+    expect(offlineBtn!.disabled).toBe(true);
+    expect(new Set(buttons.map((b) => b.getAttribute("aria-label"))).size).toBe(3);
+    expect(liveBtn!.getAttribute("aria-label")).toContain("workstation");
+    expect(secondLiveBtn!.getAttribute("aria-label")).toContain("studio");
+    expect(offlineBtn!.getAttribute("aria-label")).toContain("laptop");
+    expect(offlineBtn!.getAttribute("aria-label")).toMatch(/Reconnecting/i);
+    expect(offlineBtn!.getAttribute("title")).toContain("laptop");
+    expect(offlineBtn!.querySelector("[data-status]")).toBeNull();
+
+    await act(async () => {
+      secondLiveBtn!.click();
+      offlineBtn!.click();
+    });
+    expect(selected).toEqual(["studio:p1"]);
+  });
+
+  it("exposes status words in accessible names/titles and draws non-color marks for blocked, failed, and waiting states", async () => {
+    const statusSnapshot: SessionSnapshot = {
+      protocol: 22, version: "test", agents: [],
+      workspaces: [{ workspace_id: "w1", label: "checkout-api", active_tab_id: "w1:t1", number: 1, tab_count: 1, pane_count: 3, focused: true, agent_status: "blocked", worktree: null }],
+      tabs: [{ tab_id: "w1:t1", workspace_id: "w1", label: "", number: 1, pane_count: 3, focused: true, agent_status: "blocked" }],
+      panes: [
+        makePane("p-blocked", "w1", "export-guard", "codex", "blocked"),
+        makePane("p-failed", "w1", "build-fail", "claude", "failed"),
+        makePane("p-waiting", "w1", "bg-task", "claude", "waiting"),
+      ],
+      layouts: [],
+    };
+    const oneMachine: Machine[] = [{ id: "local", name: "workstation", kind: "local", enabled: true, state: "connected", error: null, snapshot: statusSnapshot } as Machine];
+    await page.render(createElement(SettingsProvider, null, createElement(SidebarRail, {
+      machines: oneMachine,
+      selectedMachineId: "local",
+      selectedPaneId: "p-blocked",
+      activity,
+      newDisabled: false,
+      onExpand: () => {},
+      onNew: () => {},
+      onSelect: () => {},
+      onPalette: () => {},
+      onSettings: () => {},
+    })));
+
+    const buttons = [...page.container.querySelectorAll<HTMLButtonElement>(".sidebar-rail-list .sidebar-rail-item")];
+    expect(buttons).toHaveLength(3);
+    const [blockedBtn, failedBtn, waitingBtn] = buttons;
+
+    expect(blockedBtn!.getAttribute("aria-label")).toContain("Needs you");
+    expect(blockedBtn!.getAttribute("title")).toContain("Needs you");
+    expect(blockedBtn!.textContent).toContain("?");
+    expect(blockedBtn!.querySelector('[data-status="blocked"]')).not.toBeNull();
+
+    expect(failedBtn!.getAttribute("aria-label")).toContain("Failed");
+    expect(failedBtn!.getAttribute("title")).toContain("Failed");
+    expect(failedBtn!.querySelector('[data-status="failed"]')).not.toBeNull();
+
+    expect(waitingBtn!.getAttribute("aria-label")).toMatch(/waiting/i);
+    expect(waitingBtn!.getAttribute("title")).toMatch(/waiting/i);
+    expect(waitingBtn!.querySelector('[data-status="waiting"]')).not.toBeNull();
+  });
+
+  it("includes shell panes in mixed workspaces so selecting a shell pane marks it current on the rail", async () => {
+    const mixedSnapshot: SessionSnapshot = {
+      protocol: 22, version: "test", agents: [],
+      workspaces: [{ workspace_id: "w1", label: "checkout-api", active_tab_id: "w1:t1", number: 1, tab_count: 2, pane_count: 2, focused: true, agent_status: "working", worktree: null }],
+      tabs: [
+        { tab_id: "w1:t1", workspace_id: "w1", label: "", number: 1, pane_count: 1, focused: false, agent_status: "working" },
+        { tab_id: "w1:t2", workspace_id: "w1", label: "release", number: 2, pane_count: 1, focused: true, agent_status: "idle" },
+      ],
+      panes: [
+        makePane("p-agent", "w1", "payments", "claude", "working"),
+        makePane("p-shell", "w1", "release"),
+      ],
+      layouts: [],
+    };
+    const oneMachine: Machine[] = [{ id: "local", name: "workstation", kind: "local", enabled: true, state: "connected", error: null, snapshot: mixedSnapshot } as Machine];
+    await page.render(createElement(SettingsProvider, null, createElement(SidebarRail, {
+      machines: oneMachine,
+      selectedMachineId: "local",
+      selectedPaneId: "p-shell",
+      activity,
+      newDisabled: false,
+      onExpand: () => {},
+      onNew: () => {},
+      onSelect: () => {},
+      onPalette: () => {},
+      onSettings: () => {},
+    })));
+
+    const buttons = [...page.container.querySelectorAll<HTMLButtonElement>(".sidebar-rail-list .sidebar-rail-item")];
+    expect(buttons).toHaveLength(2);
+    const current = page.container.querySelectorAll<HTMLButtonElement>('.sidebar-rail-list .sidebar-rail-item[aria-current="true"]');
+    expect(current).toHaveLength(1);
+    expect(current[0]!.getAttribute("aria-label")).toContain("release");
   });
 });

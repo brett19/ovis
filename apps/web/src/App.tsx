@@ -795,7 +795,6 @@ export function App() {
             machines={sidebarMachines}
             selectedMachineId={selectedMachineId}
             selectedPaneId={selectedPaneId}
-            activity={activity}
             newDisabled={viewOnly(selectedMachineId) || selectedMachine?.state !== "connected"}
             onExpand={() => setSidebarCollapsed(false)}
             onNew={() => { actions.counted?.("new_workspace", "button"); actions.openNewSession(); }}
