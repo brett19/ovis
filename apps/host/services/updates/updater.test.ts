@@ -1,13 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, jest, setSystemTime } from "bun:test";
 import { appendFileSync, closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { basename, join, relative, sep } from "node:path";
 import { releaseSupervisor as launcherSupervisor } from "../../managed.ts";
 import { isReleaseFolder, NOTES_FILE_LIMIT, readNotesFile, RELEASE_FOLDER_REASON, UPDATE_CHANNEL_FILE, updateChannel, Updater, runCommand, type Release } from "./updater.ts";
 import { updateStateDir } from "../../platform/update-state.ts";
 import { spawnSync } from "node:child_process";
 import { symlinkSync } from "node:fs";
 import { herdrSocketPath } from "../../herdr/client.ts";
+import { copySupervisor } from "./supervisor-copy.fixture.ts";
 import { latestTag, taggedVersion, type UpdateCommand } from "../../../../packages/protocol/update.ts";
 
 let directory: string, upstream: string, root: string, stateDir: string;
@@ -154,22 +155,6 @@ const releaseSupervisor = (broken = false) => broken ? "process.exit(3);\n" : `
   const { runSupervisor } = await import(${JSON.stringify(join(import.meta.dir, "../../supervisor.ts"))});
   await runSupervisor(process.env.OVIS_SOURCE_ROOT);
 `;
-function copySupervisor(into: string) {
-  const transpiler = new Bun.Transpiler({ loader: "ts" });
-  const repo = resolve(import.meta.dir, "../../../..");
-  const files = [join(import.meta.dir, "../../supervisor.ts")];
-  for (const file of files) {
-    const source = readFileSync(file, "utf8");
-    const copy = join(into, relative(repo, file));
-    mkdirSync(dirname(copy), { recursive: true });
-    writeFileSync(copy, source);
-    for (const { path, kind } of transpiler.scanImports(source)) {
-      if (kind !== "import-statement") continue;
-      const imported = resolve(dirname(file), path);
-      if (path.startsWith(".") && !files.includes(imported)) files.push(imported);
-    }
-  }
-}
 const liveHerdr = existsSync(herdrSocketPath());
 
 /** What `herdr plugin install` leaves behind: a depth-1 checkout of upstream's main. */
