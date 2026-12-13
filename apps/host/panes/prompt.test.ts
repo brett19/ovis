@@ -7595,6 +7595,27 @@ Enter to select · ↑/↓ to navigate · Esc to cancel
     });
   });
 
+  test("a collapsed queue without a selected thread follows the store now in front", async () => {
+    await withPane("codex", "working", "", async pane => {
+      pane.cwd = pane.root;
+      for (const store of ["first", "second"]) {
+        const home = join(pane.root, store);
+        const said = `The ${store} orchard has more varieties of fruit than the others in the survey, and most of its fruit ripens in summer.`;
+        pane.screen = `\n• ${said}\n• WAITING\n• Queued follow-up inputs\n  ? 1 question · 8s\n    alt+↑ to answer\n› Ask Codex to do anything\n  GPT-6-Sol xhigh · ~/lab · Context 97% left\n`;
+        mkdirSync(join(home, "sessions"), { recursive: true });
+        pane.rollout = join(home, "sessions", "rollout.jsonl");
+        const title = `Which ${store} dataset?`;
+        const args = JSON.stringify({ questions: [{ title, options: ["train", "test"] }] });
+        writeFileSync(pane.rollout, [
+          { type: "session_meta", payload: { id: store, source: "cli" } },
+          { type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: said }] } },
+          { type: "response_item", payload: { type: "function_call", name: "request_user_input_async", call_id: store, arguments: args } },
+        ].map(row => JSON.stringify(row)).join("\n") + "\n");
+        expect((await card(home))?.question).toBe(title);
+      }
+    });
+  });
+
   test("a key herdr may have pressed, its reply lost, has ended the asking", async () => {
     await withPane("codex", "blocked", menu(RESUME), async (pane) => {
       const first = (await card())!;

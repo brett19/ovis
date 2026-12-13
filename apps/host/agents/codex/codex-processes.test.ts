@@ -1059,6 +1059,42 @@ function otherFolderThread(messages: { type: string; message: string }[] = [{ ty
   return rollout;
 }
 
+it.skipIf(process.platform !== "linux" || process.getuid?.() === 0).each(["unloaded", "identical", "distinct"])(
+  "checks a hidden Codex against the threads loaded outside the terminal folder: %s", async scenario => {
+    const request = { type: "user_message", message: "Which conversation is this?" };
+    writeFileSync(path, [
+      { type: "session_meta", payload: { id: thread, cwd: root } },
+      { type: "event_msg", payload: request },
+      { type: "event_msg", payload: { type: "item_completed", turn_id: "a", item: { type: "UserMessage", content: [{ type: "input_text", text: request.message }] } } },
+      { type: "event_msg", payload: { type: "agent_message", message: answer } },
+      { type: "event_msg", payload: { type: "task_complete", turn_id: "a", last_agent_message: answer } },
+    ].map(entry => JSON.stringify(entry)).join("\n") + "\n");
+    otherFolderThread([request, { type: "agent_message", message: scenario === "distinct" ? otherAnswer : answer }]);
+    await loaded(...(scenario === "unloaded" ? [other] : [thread, other]));
+    const child = Bun.spawn(["python3", "-c", [
+      "import ctypes, fcntl, sys",
+      "db = open(sys.argv[1])",
+      "fcntl.lockf(db, fcntl.LOCK_SH, 510, 1073741826)",
+      "assert ctypes.CDLL(None).prctl(4, 0, 0, 0, 0) == 0",
+      "print('READY', flush=True)",
+      "sys.stdin.read()",
+    ].join("\n"), join(home, "state_5.sqlite")], { stdin: "pipe", stdout: "pipe", stderr: "ignore" });
+    children.push(child);
+    expect(await firstLine(child.stdout)).toBe("READY\n");
+    foreground = [{ pid: child.pid, argv: ["codex"] }];
+    screen = `› ${request.message}\n\n• ${answer}\n\n  Worked for <1s • 22:10\n\n› Ask Codex to do anything\n\n  gpt-5.4 default · /work\n  ← for agents · ? for shortcuts`;
+    const before = process.env["CODEX_HOME"];
+    process.env["CODEX_HOME"] = home;
+    try {
+      const found = await transcriptPath(root, root, home, undefined, false, true);
+      if (scenario === "distinct") expect(found).toBe(path);
+      else expect(found).toBeNull();
+    } finally {
+      if (before === undefined) delete process.env["CODEX_HOME"]; else process.env["CODEX_HOME"] = before;
+    }
+  },
+);
+
 /** The title Codex 0.163.0 sets with its thread-id item: the id shortened to 29 characters. */
 const shortened = `Use the other folder | elsewhere | ${other.slice(0, 29)}...`;
 const picker = [{ pid: 2147483647, argv: ["codex", "resume", "--all"] }];

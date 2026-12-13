@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, jest, setSystemTime, spyOn } from "bun:test";
 import { Database } from "bun:sqlite";
+import * as fs from "node:fs";
 import { closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -2066,6 +2067,33 @@ describe("herdr-core adapter, agents", () => {
     await expect(agentStart({ name: "x", kind: "claude", paneId: "t1", args: ["a\u0015touch /tmp/x\r"] }, socket)).rejects.toMatchObject({ code: "invalid_params" });
     await expect(agentStart({ name: "x", kind: "claude", paneId: "t9" }, socket)).rejects.toMatchObject({ code: "pane_not_found" });
     expect(cores[0]!.typed).toEqual([]);
+  });
+
+  it.each([
+    { argv: ["codex", "explain this code"], found: true },
+    { argv: ["/usr/bin/codex", "resume", "--last"], found: true },
+    { argv: ["codex", "--", "review"], found: true },
+    { argv: ["codex", "--remote", "unix:///another/store"], found: false },
+    { argv: ["codex", "--remote=unix:///another/store"], found: false },
+    { argv: ["codex", "--", "--remote"], found: true },
+    { argv: ["codex", "review"], found: false },
+    { argv: ["bash"], found: false },
+    { argv: ["codex", "app-server", "--listen", "unix:///tmp/test"], found: false },
+    { argv: ["codex", "-m", "gpt-5", "exec", "task"], found: false },
+  ])("checks the foreground of a terminal hc started directly with $argv", async ({ argv: command, found }) => {
+    const argv = [...command];
+    const pid = 1258422;
+    const { socket } = await posix([terminal("t1", { pid, argv, status: { app: "codex", state: "done" } })]);
+    const original = fs.readFileSync;
+    const read = spyOn(fs, "readFileSync").mockImplementation(((...args: Parameters<typeof original>) => {
+      if (args[0] === `/proc/${pid}/stat`) return `${pid} (${argv[0]}) S 1256246 ${pid} ${pid} 34840 ${pid} ${"0 ".repeat(13)}123 0`;
+      if (args[0] === `/proc/${pid}/cmdline`) return argv.join("\0") + "\0";
+      return original(...args);
+    }) as typeof original);
+    try {
+      const info = await paneProcessInfo("t1", socket);
+      expect(info?.foreground_processes?.map(row => [row.pid, row.argv])).toEqual(found ? [[pid, argv]] : []);
+    } finally { read.mockRestore(); }
   });
 
   // hc 0.1.21 runs a template's `command:` as `sh -c "<line>"`: dash stays in front and the agent is its child (#4052)
