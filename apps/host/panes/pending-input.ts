@@ -11,6 +11,8 @@ export interface PendingIdentity {
   processPid?: number | null | undefined;
   processBirth?: number | null | undefined;
   omoSession?: string | null | undefined;
+  /** True when `omoSession` was verified from a live foreground holder record, so losing it fails closed. */
+  omoSessionHeld?: boolean | undefined;
   /** the session Claude's PID record names: it changes with /clear and /resume in the same process, hook or not */
   claudeSession?: string | null | undefined;
   /** Pi's extension-verified file when the backend does not report the session. */

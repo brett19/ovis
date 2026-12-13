@@ -467,6 +467,37 @@ async function processStarts(infos: Iterable<ProcessInfo>): Promise<(pid: number
  * loop; `started` is the start its holder record was checked against, so a pid reused after the check is not taken
  * for it.
  */
+export type OmoForegroundSession =
+  | { state: "held"; pid: number; started: number | null; sessionId: string }
+  | { state: "ambiguous"; pid: number; started: number | null }
+  | { state: "none" };
+
+/**
+ * The OmO session owned right now by the live foreground process (preferring `prefer`, as
+ * `heldOmoProcess` does). Uses the live foreground list from `pane.process_info` (`terminal.get`)
+ * rather than the tracker's cached snapshot discovery, so a job switch or `/new`/`/resume` cannot
+ * pass an older holder's session for the process currently in front.
+ */
+export async function omoForegroundSession(
+  pane: HerdrPane,
+  foreground: readonly { pid: number; argv?: readonly string[] | null; cwd?: string | null }[],
+  home = userHome(),
+  prefer: number | null = null,
+): Promise<OmoForegroundSession> {
+  const processes: OmoForeground[] = foreground.map(({ pid, argv, cwd }) => ({ pid, ...(argv ? { argv: [...argv] } : {}), ...(cwd ? { cwd } : {}) }));
+  const startOf = await processStarts([{ process_info: { foreground_processes: processes } }]);
+  const inspect = (entry: OmoForeground) => {
+    const identity = omoProcessIdentity(entry, paneFallbackCwd(pane), home, processEnviron, startOf);
+    return identity?.held === true ? { entry, identity } : null;
+  };
+  const preferred = processes.find((entry) => entry.pid === prefer);
+  const matched = (preferred && inspect(preferred)) || processes.map(inspect).find((hit) => hit !== null) || null;
+  if (matched === null) return { state: "none" };
+  const ids = [...new Set(matched.identity.heldIds)];
+  if (ids.length !== 1) return { state: "ambiguous", pid: matched.entry.pid, started: startOf(matched.entry.pid) };
+  return { state: "held", pid: matched.entry.pid, started: startOf(matched.entry.pid), sessionId: ids[0]! };
+}
+
 export async function heldOmoProcess(
   pane: HerdrPane,
   foreground: readonly { pid: number; argv?: readonly string[] | null; cwd?: string | null }[],
