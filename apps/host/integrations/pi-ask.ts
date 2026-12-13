@@ -143,6 +143,7 @@ export function createPiAskBridge(options: PiAskBridgeOptions): PiAskBridge {
   const flows = new Map<string, PiAskFlow>();
   const submitting = new WeakSet<PiAskFlow>();
   let generation = randomUUID();
+  let previousLeaf: string | undefined;
   let context: PiSessionContext | undefined;
   let repaint: (() => void) | undefined;
   let server: Server | null = null;
@@ -170,6 +171,13 @@ export function createPiAskBridge(options: PiAskBridgeOptions): PiAskBridge {
       if (Array.isArray(branch)) {
         const last: unknown = branch.at(-1);
         const leaf = isRecord(last) ? last["id"] : null;
+        // An append retains the previous leaf in its ancestry. A sibling or
+        // rewind seen before Pi announces navigation must invalidate old actions too.
+        if (previousLeaf && !branch.some((entry: unknown) => isRecord(entry) && entry["id"] === previousLeaf)) {
+          generation = randomUUID();
+          flows.clear();
+        }
+        previousLeaf = typeof leaf === "string" ? leaf : undefined;
         const hasMessage = branch.some((entry: unknown) => isRecord(entry) && entry["type"] === "message");
         const selection = hasMessage && typeof leaf === "string" && leaf ? { generation, leaf } : null;
         return { openCalls: branch.reduce<string[]>(piAskOpenCalls, []), selection };
@@ -258,7 +266,7 @@ export function createPiAskBridge(options: PiAskBridgeOptions): PiAskBridge {
     if (!flow || submitting.has(flow) || flow.createdAt !== body["createdAt"] || sessionFile() !== body["sessionFile"]
       || (body["generation"] !== undefined && (body["generation"] !== generation || !branch.selection
         || !flow.toolCallId || !branch.openCalls?.includes(flow.toolCallId)))
-      || (body["generation"] === undefined && flow.toolCallId && branch.selection)) {
+      || (body["generation"] === undefined && (flow.source === "tool" || flow.toolCallId))) {
       return { status: 200, reply: { ok: false, error: "flow_not_found", message: "Ask flow is not active." } };
     }
     const requestId = `herdr-web-ui-${randomUUID()}`;
@@ -357,6 +365,7 @@ export function createPiAskBridge(options: PiAskBridgeOptions): PiAskBridge {
   const start = async (next: PiSessionContext): Promise<void> => {
     if (next?.hasUI !== true) return;
     generation = randomUUID();
+    previousLeaf = undefined;
     flows.clear();
     context = next;
     repaint = undefined;

@@ -138,7 +138,7 @@ async function extensionSession(pi: PiForegroundBridge, confirm: boolean) {
   const { selection } = again;
   if (selection !== undefined && (!selection || typeof selection.leaf !== "string" || !selection.leaf.trim()
     || selection.leaf.length > 256 || typeof selection.generation !== "string" || !/^\S{1,128}$/.test(selection.generation))) return null;
-  if (confirm && (selection?.generation !== state.selection?.generation || selection?.leaf !== state.selection?.leaf)) return null;
+  if (confirm && selection?.generation !== state.selection?.generation) return null;
   return { path: state.sessionFile, selection };
 }
 
@@ -327,7 +327,8 @@ export async function piTranscriptPath(
   }
   const bridge = piProcesses.length === 1 ? await piForegroundBridge(paneId, undefined, { ...options, processes: piProcesses }) : null;
   const live = bridge && await extensionSession(bridge, options.confirmExtensionSession === true);
-  if (bridge && (!live || ((options.confirmExtensionSession || options.requireBranch) && !live.selection))) return null;
+  if (options.requireBranch && !live?.selection) return null;
+  if (bridge && (!live || (options.confirmExtensionSession && !live.selection))) return null;
   if (options.confirmExtensionSession && live && !absent && live.path !== session.value) return null;
   const reported = live?.path ?? (absent ? null : session.value);
   if (reported === null) return null;
@@ -366,6 +367,13 @@ export async function piTranscriptPath(
   const agentDir = named === UNREAD ? bridgeAgentDirOwning(matches[0]!) : named;
   if (authorized !== null) {
     if (authorized.size === 0n) return null;
+    if (options.confirmExtensionSession && bridge && live?.selection) {
+      // Authorizing the file also yields. End a write check on the extension, not a filesystem result.
+      const last = await bridgeState(bridge.socket);
+      if (last?.pid !== bridge.pid || last.sessionFile !== live.path || last.selection?.generation !== live.selection.generation
+        || typeof last.selection.leaf !== "string" || !last.selection.leaf.trim() || last.selection.leaf.length > 256) return null;
+      return { path: authorized.path, agentDir, identity: authorized.identity, selection: last.selection };
+    }
     return { path: authorized.path, agentDir, identity: authorized.identity, ...(live?.selection ? { selection: live.selection } : {}) };
   }
   if (live?.selection) return null;
