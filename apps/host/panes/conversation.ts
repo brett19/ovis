@@ -309,7 +309,7 @@ async function readPaneConversation(paneId: string, codexHome?: string, page: Co
       }
       history = transcript.source === "copilot-transcript" ? copilotHistoryIdentity(transcript.path) : null;
       prefix = history !== null && transcript.source === "copilot-transcript" ? copilotPrefix(paneId, `${transcript.binding}\0${history}`, transcript.path) : null;
-      return transcriptPage(transcript.source, transcript.path, prefix === null ? page : copilotPage(page, prefix), transcript.codexHome ?? codexHome, transcript.piAgentDir);
+      return transcriptPage(transcript.source, transcript.path, prefix === null ? page : copilotPage(page, prefix), transcript.codexHome ?? codexHome, transcript.piAgentDir, transcript.piSelection);
     });
     if (settled === null) throw new ConversationUnavailable("no_session_id");
     const readAgy = () => agyTranscriptPage(resolved.path, page, resolved.codexHome ?? codexHome, ledger);
@@ -401,6 +401,9 @@ async function readPaneConversation(paneId: string, codexHome?: string, page: Co
       throw error;
     }
     if (fresh.source !== transcript.source || fresh.path !== transcript.path || !live()) throw new ConversationUnavailable("no_session_id");
+    if (transcript.source === "pi-transcript" && fresh.source === "pi-transcript" &&
+      (fresh.piFile !== transcript.piFile || fresh.piSelection?.generation !== transcript.piSelection?.generation
+        || fresh.piSelection?.leaf !== transcript.piSelection?.leaf)) throw new ConversationReadPending();
     if (transcript.source === "kimi-transcript" && fresh.source === "kimi-transcript" && transcript.kimiOwner !== fresh.kimiOwner) {
       throw new ConversationUnavailable("no_session_id");
     }

@@ -3,7 +3,7 @@ import { lstat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { PI_ASK_BRIDGE_DIRECTORY, type PiAskBridgeState, type PiBridgeCommands } from "../../../../packages/protocol/pi-ask-bridge.ts";
+import { PI_ASK_BRIDGE_DIRECTORY, type PiAskBridgeState, type PiBranchSelection, type PiBridgeCommands } from "../../../../packages/protocol/pi-ask-bridge.ts";
 import type { SlashCommand } from "../../../../packages/protocol/protocol.ts";
 import { labelledAgent } from "../../../../packages/protocol/supported-agents.ts";
 import { registerCatalogSource } from "../common/catalog-sources.ts";
@@ -45,6 +45,7 @@ type PiTranscriptOptions = {
   environOf?: (pid: number) => readonly string[] | null;
   argvOf?: (pid: number) => readonly string[] | null;
   processesAfter?: () => Promise<readonly PiProcess[] | null>;
+  /** Pending send: require a live branch and scope the returned identity to that navigation. */
   confirmExtensionSession?: boolean;
   home?: string;
 };
@@ -112,7 +113,7 @@ const STATE_READ_MS = 1_000;
 export async function bridgeState(socket: string, signal?: AbortSignal): Promise<PiAskBridgeState | null> {
   try {
     const timeout = AbortSignal.timeout(STATE_READ_MS);
-    const response = await fetch("http://localhost/v1/state", { unix: socket, signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+    const response = await fetch("http://localhost/v1/state", { unix: socket, headers: { "x-ovis-branch": "1" }, signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
     if (!response.ok) return null;
     const state = await response.json() as PiAskBridgeState;
     return typeof state === "object" && state !== null && state.version === 1 && Array.isArray(state.flows) ? state : null;
@@ -126,11 +127,19 @@ export async function bridgeState(socket: string, signal?: AbortSignal): Promise
  * runs no herdr pi integration, so its agent.get names no session (#2935). Only that process's own
  * socket, in its own agent directory, answering for its pid, counts; the store checks still follow.
  */
-async function extensionSessionFile(pi: VerifiedPiProcess, environ: readonly string[] | null, home: string): Promise<string | null> {
-  const socket = await extensionSocket(pi, environ, home);
-  if (socket === null) return null;
-  const state = await bridgeState(socket);
-  return state?.pid === pi.pid && typeof state.sessionFile === "string" && state.sessionFile.length > 0 ? state.sessionFile : null;
+async function extensionSession(pi: PiForegroundBridge, confirm: boolean) {
+  const state = await bridgeState(pi.socket);
+  if (state?.pid !== pi.pid || typeof state.sessionFile !== "string" || !state.sessionFile.trim()) return null;
+  const { selection } = state;
+  if (selection !== undefined && (!selection || typeof selection.leaf !== "string" || !selection.leaf.trim()
+    || selection.leaf.length > 256 || typeof selection.generation !== "string" || !/^\S{1,128}$/.test(selection.generation))) return null;
+  if (!await pi.still()) return null;
+  if (confirm) {
+    const again = await bridgeState(pi.socket);
+    if (again?.pid !== pi.pid || again.sessionFile !== state.sessionFile || again.selection === null
+      || again.selection?.generation !== selection?.generation || again.selection?.leaf !== selection?.leaf) return null;
+  }
+  return { path: state.sessionFile, selection };
 }
 
 /** The web UI extension's socket of this pi process, in that process's own agent directory, when it is the user's own. */
@@ -278,9 +287,9 @@ export async function piPaneAgentDirs(
 }
 
 /**
- * pi's transcript for a pane, or the session it has not written yet. The agent report names
- * the active session, else (no report at all, as on herdr-core) the pane's one pi process through
- * the web UI's extension; Linux process metadata ties a custom store to the Pi process in this pane.
+ * pi's transcript for a pane, or the session it has not written yet. Prefer the foreground
+ * extension's live branch over a path-only report. Without a socket a native herdr report
+ * still names a file, but cannot attest a selection. Linux process metadata ties a custom store to this pane.
  * Where the OS cannot expose that process environment, only the bridge's default store is used.
  *
  * A written session comes with the agent directory of the same process, where pi keeps the
@@ -295,7 +304,7 @@ export async function piTranscriptPath(
   paneId: string,
   sessionDir = defaultPiSessionDir(),
   options: PiTranscriptOptions = {},
-): Promise<{ path: string; agentDir: string | null; identity: string } | { unwritten: { id: string; path: string } } | null> {
+): Promise<{ path: string; agentDir: string | null; identity: string; selection?: PiBranchSelection } | { unwritten: { id: string; path: string } } | null> {
   const agent = options.agent === undefined ? await agentGet(paneId).catch(() => null) : options.agent;
   if (!agent || labelledAgent(agent.agent) !== "pi") return null;
   const session = agent.agent_session;
@@ -316,19 +325,10 @@ export async function piTranscriptPath(
       if (isPiProcess(argv)) piProcesses.push({ ...entry, pid: entry.pid, argv });
     }
   }
-  let reported: string | null = absent ? null : session.value;
-  if (absent && piProcesses.length === 1) {
-    const pi = piProcesses[0]!;
-    reported = await extensionSessionFile(pi, environOf(pi.pid), home);
-    // the answer is that pi's: one that left the front while it was asked is not the pane's any more
-    if (reported !== null) {
-      const after = options.processesAfter
-        ? await options.processesAfter()
-        : (await paneProcessInfo(paneId).catch(() => null))?.foreground_processes ?? null;
-      if (!after?.some((entry) => entry.pid === pi.pid)) reported = null;
-      else if (options.confirmExtensionSession && await extensionSessionFile(pi, environOf(pi.pid), home) !== reported) reported = null;
-    }
-  }
+  const bridge = piProcesses.length === 1 ? await piForegroundBridge(paneId, undefined, { ...options, processes: piProcesses }) : null;
+  const live = bridge && await extensionSession(bridge, options.confirmExtensionSession === true);
+  if ((bridge && !live) || (options.confirmExtensionSession && !live?.selection)) return null;
+  const reported = live?.path ?? (absent ? null : session.value);
   if (reported === null) return null;
 
   const processStores = new Set<string>();
@@ -363,7 +363,15 @@ export async function piTranscriptPath(
   const authorized = proofs.get(matches[0]!) ?? null;
   const named = piProcesses.length === 0 ? UNREAD : agentDirs.size === 1 ? [...agentDirs.values()][0] ?? null : null;
   const agentDir = named === UNREAD ? bridgeAgentDirOwning(matches[0]!) : named;
-  if (authorized !== null) return { path: authorized.path, agentDir, identity: authorized.identity };
+  if (authorized !== null) {
+    if (authorized.size === 0n) return null;
+    // Ordinary file readers need exact dev:ino. The pending writer compares an opaque
+    // pin before paste and Enter; /tree invalidates it without changing either number.
+    const identity = options.confirmExtensionSession && live?.selection
+      ? JSON.stringify([authorized.identity, live.selection.generation]) : authorized.identity;
+    return { path: authorized.path, agentDir, identity, ...(live?.selection ? { selection: live.selection } : {}) };
+  }
+  if (live?.selection) return null;
   const unwritten = unwrittenSession(reported, matches[0]!);
   return unwritten === null ? null : { unwritten };
 }

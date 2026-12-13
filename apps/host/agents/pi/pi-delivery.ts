@@ -266,6 +266,10 @@ export async function capturePiDeliveryAnchorRetrying(path: string, allowMissing
   return null;
 }
 
+// The pending queue owns one entry ledger per pane until its last receipt settles.
+// Keep the accepted IDs for exactly that lifetime, without counting them as disk records.
+const acceptedByLedger = new WeakMap<Set<string>, Set<string>>();
+
 /**
  * Match Ovis-origin typed receipts to durable user records on the active Pi branch.
  * Candidates and matching entries are both FIFO. A record with a send's text is its record; where
@@ -279,7 +283,14 @@ export async function capturePiDeliveryAnchorRetrying(path: string, allowMissing
  * The same text submitted elsewhere after that Enter, or staged by Pi during compaction (stamped
  * only when the stage drains), remains indistinguishable.
  */
-export function matchPiDeliveries(path: string, candidates: readonly PiDeliveryCandidate[], consumedEntries = new Set<string>()): { consumed: string[]; changed: string[]; ambiguous?: string[]; unavailable?: string[]; retry: boolean } {
+export function matchPiDeliveries(path: string, receipts: readonly PiDeliveryCandidate[], consumedEntries = new Set<string>()): { consumed: string[]; changed: string[]; ambiguous?: string[]; unavailable?: string[]; retry: boolean } {
+  // A replay is not another send, including when counting later claims on a transformed record.
+  const unique = new Map<string, PiDeliveryCandidate>();
+  const accepted = acceptedByLedger.get(consumedEntries) ?? new Set<string>();
+  for (const receipt of receipts) {
+    if (!unique.has(receipt.id) && !accepted.has(receipt.id)) unique.set(receipt.id, receipt);
+  }
+  const candidates = [...unique.values()];
   if (candidates.length === 0) return { consumed: [], changed: [], retry: false };
   let fd: number | undefined;
   try {
@@ -367,6 +378,8 @@ export function matchPiDeliveries(path: string, candidates: readonly PiDeliveryC
     }
     for (const [anchor, state] of updates) appends.set(anchor, state);
     for (const key of matchedEntries) consumedEntries.add(key);
+    for (const id of consumed) accepted.add(id);
+    if (consumed.length) acceptedByLedger.set(consumedEntries, accepted);
     return { consumed, changed, ...(ambiguous.length ? { ambiguous } : {}), retry: false };
   } catch (error) {
     if (error instanceof PiDeliveryBudgetExceeded) return { consumed: [], changed: [], unavailable: candidates.map((candidate) => candidate.id), retry: false };
