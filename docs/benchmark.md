@@ -125,5 +125,6 @@ differences inside the steady pairs. When both trees hold the same product code 
 the method: the smallest change one paired run can show.
 
 A metric is called stable when every steady pair of two same-code trees lies within 10%, or, where no pairs were
-measured, when the runs themselves stay within 10% of each other; a count must not move at all. Only such a metric is
-a candidate for a gate.
+measured, when the runs themselves stay within 10% of each other; a count must not move at all. The baseline records
+that mark for each metric as `gate`, and only a stable metric is a candidate for a gate. A baseline is one commit
+measured on one machine: runs of several are refused.

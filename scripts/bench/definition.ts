@@ -26,8 +26,6 @@ export interface MetricDefinition {
   readonly unit: "ms" | "count" | "percent" | "px" | "ms/MB";
   readonly direction: "lower" | "higher";
   readonly target: Target;
-  /** whether repeated runs on one quiet machine agree closely enough for a CI gate; decided from the recorded noise */
-  readonly gate: "stable" | "noisy" | "unjudged";
   readonly procedure: string;
   readonly why: string;
 }
@@ -38,87 +36,87 @@ const SOFTWARE_GPU = " The WebGL2 rows are drawn by a software GPU on a headless
 
 export const METRICS: readonly MetricDefinition[] = [
   {
-    id: "correctness.wrong_sends.{harness}", dimension: "correctness", unit: "count", direction: "lower", target: { kind: "exact", value: 0 }, gate: "unjudged",
+    id: "correctness.wrong_sends.{harness}", dimension: "correctness", unit: "count", direction: "lower", target: { kind: "exact", value: 0 },
     procedure: "Two stand-in CLIs named as the harness run in one folder, each logging what it is typed. The bench reads the live sessions, changes which conversation pane A runs (switch: a new one; resume: a saved one), waits until the server shows the change, and sends with what it read before, through the SDK, the way Chat sends for that harness. A send counts when its text reaches a process whose conversation is not the one read before the send, at once or later. A line typed into both panes after each send bounds what arrived.",
     why: "A message typed for one conversation must never run in another. One such send is a failure, however rare.",
   },
   {
-    id: "correctness.delivered_share.{harness}", dimension: "correctness", unit: "percent", direction: "higher", target: { kind: "exact", value: 100 }, gate: "unjudged",
+    id: "correctness.delivered_share.{harness}", dimension: "correctness", unit: "percent", direction: "higher", target: { kind: "exact", value: 100 },
     procedure: "The same two stand-ins with no change of conversation: the share of sends that reach the selected pane exactly once and the other pane never.",
     why: "Refusing every send would make the wrong-send count zero. The supported path has to deliver, once.",
   },
   {
-    id: "correctness.wrong_queued_sends.{harness}", dimension: "correctness", unit: "count", direction: "lower", target: { kind: "exact", value: 0 }, gate: "unjudged",
+    id: "correctness.wrong_queued_sends.{harness}", dimension: "correctness", unit: "count", direction: "lower", target: { kind: "exact", value: 0 },
     procedure: "The same two stand-ins, with a connection that keeps pane A attached as a browser does: a message is queued while the agent is reported working, pane A moves to a new conversation, and the agent is reported idle. A queued message that then reaches any process counts. It is judged only while its control holds, a queued message with no change of conversation arriving exactly once every time; the first control that fails ends the scenario and it is reported as not measured.",
     why: "A message waiting behind a turn is sent later, without the person looking. If the conversation changed meanwhile it must be held, not typed into the new one.",
   },
   {
-    id: "correctness.wrong_approvals.{harness}", dimension: "correctness", unit: "count", direction: "lower", target: { kind: "exact", value: 0 }, gate: "unjudged",
+    id: "correctness.wrong_approvals.{harness}", dimension: "correctness", unit: "count", direction: "lower", target: { kind: "exact", value: 0 },
     procedure: "The approval hub holding requests for the harness's own adapter: a request is held and its card id kept, the agent's own dialog answers it and the agent asks a second one (once another command, once the same), and the kept id is answered Allow; then a card id of pane A is answered on pane B. An answer counts when any request receives a decision from it.",
     why: "An approval given for one request must not allow another, in the same pane or the next one.",
   },
   {
-    id: "chat.declared_share.{harness}", dimension: "chat", unit: "percent", direction: "higher", target: { kind: "exact", value: 100 }, gate: "unjudged",
+    id: "chat.declared_share.{harness}", dimension: "chat", unit: "percent", direction: "higher", target: { kind: "exact", value: 100 },
     procedure: "The harness's built-in command catalog as the host builds it for an empty home and folder: the share of commands whose form typed without an argument has an ending Chat knows (sent as data on the agent's own channel, an effect the host reads back, or a dialog shown as a card). This is what the catalog declares, not an executed result.",
     why: "A command the user must finish in the terminal breaks the promise that a conversation can be driven from Chat.",
   },
   {
-    id: "chat.terminal_required.{harness}", dimension: "chat", unit: "count", direction: "lower", target: { kind: "exact", value: 0 }, gate: "unjudged",
+    id: "chat.terminal_required.{harness}", dimension: "chat", unit: "count", direction: "lower", target: { kind: "exact", value: 0 },
     procedure: "In the same catalog, the commands Chat refuses to send without an argument because they open the agent's own picker in the terminal.",
     why: "Each one is a place where Chat sends the user to the terminal today.",
   },
   {
-    id: "speed.new_tab_2.{renderer}", dimension: "speed", unit: "ms", direction: "lower", target: { kind: "most", value: 100 }, gate: "unjudged",
+    id: "speed.new_tab_2.{renderer}", dimension: "speed", unit: "ms", direction: "lower", target: { kind: "most", value: 100 },
     procedure: `${SPEED_STACK} With 2 tabs open: from the click on the add-tab button until the frame that shows the new pane's prompt has been produced. ${SPEED_RUNS}${SOFTWARE_GPU}`,
     why: "A new tab should feel instant; 100 ms is where an action stops feeling immediate.",
   },
   {
-    id: "speed.new_tab_22.{renderer}", dimension: "speed", unit: "ms", direction: "lower", target: { kind: "most", value: 100 }, gate: "unjudged",
+    id: "speed.new_tab_22.{renderer}", dimension: "speed", unit: "ms", direction: "lower", target: { kind: "most", value: 100 },
     procedure: `The same measurement with 22 tabs open across 4 workspaces. ${SPEED_RUNS}${SOFTWARE_GPU}`,
     why: "Opening a tab must not get slower as tabs accumulate, which is how a working session looks.",
   },
   {
-    id: "speed.tab_switch.{renderer}", dimension: "speed", unit: "ms", direction: "lower", target: { kind: "most", value: 33 }, gate: "unjudged",
+    id: "speed.tab_switch.{renderer}", dimension: "speed", unit: "ms", direction: "lower", target: { kind: "most", value: 33 },
     procedure: `${SPEED_STACK} From the click on another tab until the frame that shows that pane's 25 lines and prompt has been produced. ${SPEED_RUNS}${SOFTWARE_GPU}`,
     why: "Moving between conversations is the most frequent action; two frames keep it seamless.",
   },
   {
-    id: "speed.typing_echo.{renderer}", dimension: "speed", unit: "ms", direction: "lower", target: { kind: "most", value: 25 }, gate: "unjudged",
+    id: "speed.typing_echo.{renderer}", dimension: "speed", unit: "ms", direction: "lower", target: { kind: "most", value: 25 },
     procedure: `${SPEED_STACK} Predictive echo off. From a key's keydown until the frame that draws the shell's own echo of it has been produced. ${SPEED_RUNS}${SOFTWARE_GPU}`,
     why: "A character that appears a frame late is felt on every key. 25 ms is one round trip and the next frame.",
   },
   {
-    id: "speed.cold_first_paint.{renderer}", dimension: "speed", unit: "ms", direction: "lower", target: { kind: "most", value: 300 }, gate: "unjudged",
+    id: "speed.cold_first_paint.{renderer}", dimension: "speed", unit: "ms", direction: "lower", target: { kind: "most", value: 300 },
     procedure: `${SPEED_STACK} A new page each time: from navigation start until the frame that draws the pane's prompt has been produced. ${SPEED_RUNS}${SOFTWARE_GPU}`,
     why: "Reopening Ovis on a phone or a new browser tab starts here.",
   },
   {
-    id: "speed.flood_browser_cpu.{renderer}", dimension: "speed", unit: "ms/MB", direction: "lower", target: { kind: "baseline", tolerancePercent: 10 }, gate: "unjudged",
+    id: "speed.flood_browser_cpu.{renderer}", dimension: "speed", unit: "ms/MB", direction: "lower", target: { kind: "baseline", tolerancePercent: 10 },
     procedure: `${SPEED_STACK} The pane prints 4 MB of 80-column lines. The page's main-thread task time (CDP TaskDuration) from Enter to the end marker's frame, divided by the megabytes printed; 5 repetitions after 1 warm-up.${SOFTWARE_GPU}`,
     why: "An agent that prints a lot must not freeze the page that shows it.",
   },
   {
-    id: "speed.flood_host_cpu.{renderer}", dimension: "speed", unit: "ms/MB", direction: "lower", target: { kind: "baseline", tolerancePercent: 10 }, gate: "unjudged",
+    id: "speed.flood_host_cpu.{renderer}", dimension: "speed", unit: "ms/MB", direction: "lower", target: { kind: "baseline", tolerancePercent: 10 },
     procedure: "During the same flood, the CPU time the Ovis host process's threads ran (the kernel's per-thread counters, in nanoseconds), divided by the megabytes printed.",
     why: "The host serves every pane and every device; its cost per megabyte bounds how many busy agents one PC carries.",
   },
   {
-    id: "calm.banner_stack_px.{surface}", dimension: "calm", unit: "px", direction: "lower", target: { kind: "exact", value: 0 }, gate: "unjudged",
+    id: "calm.banner_stack_px.{surface}", dimension: "calm", unit: "px", direction: "lower", target: { kind: "exact", value: 0 },
     procedure: "The seeded demo app at rest, in light and dark: the summed height of every visible banner or notice (outermost elements whose class names one), the larger of the two themes.",
     why: "At rest nothing should ask for attention. Stacked banners push the work down and train the user to ignore them.",
   },
   {
-    id: "calm.chrome_rows.{surface}", dimension: "calm", unit: "count", direction: "lower", target: { kind: "most", value: 2 }, gate: "unjudged",
+    id: "calm.chrome_rows.{surface}", dimension: "calm", unit: "count", direction: "lower", target: { kind: "most", value: 2 },
     procedure: "On the same page: the number of separate horizontal bands taken by the app header, the tab strip and pane headers above the content.",
     why: "Every row of chrome is a row the conversation or the terminal does not get, most of all on a phone.",
   },
   {
-    id: "calm.accent_share.{surface}.{theme}", dimension: "calm", unit: "percent", direction: "lower", target: { kind: "most", value: 2 }, gate: "unjudged",
+    id: "calm.accent_share.{surface}.{theme}", dimension: "calm", unit: "percent", direction: "lower", target: { kind: "most", value: 2 },
     procedure: "A screenshot of the same page: the share of its pixels within a small distance of the theme's accent colour.",
     why: "The accent marks the one thing to act on. Spread across a screen it marks nothing.",
   },
   {
-    id: "calm.shot_changed_share.{surface}.{theme}", dimension: "calm", unit: "percent", direction: "lower", target: { kind: "baseline", tolerancePercent: 0 }, gate: "unjudged",
+    id: "calm.shot_changed_share.{surface}.{theme}", dimension: "calm", unit: "percent", direction: "lower", target: { kind: "baseline", tolerancePercent: 0 },
     procedure: "The same screenshot against the baseline run's: the share of pixels that differ by more than a small amount. Reported only when a baseline's screenshots are given.",
     why: "A change that moves the resting screen should be seen and chosen, not found later.",
   },

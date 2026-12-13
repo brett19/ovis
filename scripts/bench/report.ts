@@ -5,7 +5,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { definitionOf, DIMENSIONS, meetsTarget, targetText, type Dimension, type DimensionRecord, type Pair } from "./definition.ts";
 import type { Commit, LoadRecord, Machine } from "./machine.ts";
-import { median, spread, type Summary } from "./stats.ts";
+import { median, round, spread, type Summary } from "./stats.ts";
 
 export interface BenchResult {
   readonly schema: 1;
@@ -33,6 +33,8 @@ export interface BaselineMetric {
   readonly p95: number;
   readonly spreadPercent: number | null;
   readonly spreadAbsolute: number;
+  /** whether the recorded noise leaves the metric steady enough for a CI gate (`stable` below) */
+  readonly gate: "stable" | "noisy";
   /**
    * From runs that measured a base tree alongside: the steady pairs' differences (candidate minus base). Where both
    * trees hold the same product code, the worst of them is the smallest change one paired run can show.
@@ -107,9 +109,9 @@ export function pairedNoise(pairs: readonly Pair[]): NonNullable<BaselineMetric[
   const percents = steady.flatMap((pair) => pair.percent === null ? [] : [pair.percent]);
   return {
     pairs: steady.length, unsteady: pairs.length - steady.length,
-    medianPercent: percents.length === 0 ? null : median(percents),
-    worstPercent: percents.length === 0 ? null : Math.max(...percents.map(Math.abs)),
-    worstDifference: steady.length === 0 ? 0 : Math.max(...steady.map((pair) => Math.abs(pair.difference))),
+    medianPercent: percents.length === 0 ? null : round(median(percents)),
+    worstPercent: percents.length === 0 ? null : round(Math.max(...percents.map(Math.abs))),
+    worstDifference: steady.length === 0 ? 0 : round(Math.max(...steady.map((pair) => Math.abs(pair.difference)))),
   };
 }
 
@@ -131,16 +133,16 @@ export function baselineOf(results: readonly BenchResult[], recorded: string): B
   if (first === undefined) throw new Error("a baseline needs at least one run");
   const rejected = results.filter((result) => result.load.rejected);
   if (rejected.length > 0) throw new Error(`${rejected.length} of the runs were rejected for load: a baseline takes none of them`);
+  const same = (other: BenchResult): boolean => other.commit.sha === first.commit.sha && other.machine.host === first.machine.host && other.machine.cpu === first.machine.cpu && other.machine.cpus === first.machine.cpus;
+  if (!results.every(same)) throw new Error("the runs are of more than one commit or machine: a baseline is one commit measured on one machine");
   const metrics: Record<string, BaselineMetric> = {};
   const pairs = pairsOf(results);
   for (const [id, summaries] of mediansOf(results)) {
     if (summaries.length !== results.length) continue;
     const { percent, absolute } = spread(summaries.map((summary) => summary.median));
     const paired = pairs.get(id);
-    metrics[id] = {
-      median: median(summaries.map((summary) => summary.median)), p95: median(summaries.map((summary) => summary.p95)), spreadPercent: percent, spreadAbsolute: absolute,
-      ...(paired === undefined ? {} : { paired: pairedNoise(paired) }),
-    };
+    const noise = { spreadPercent: percent, spreadAbsolute: absolute, ...(paired === undefined ? {} : { paired: pairedNoise(paired) }) };
+    metrics[id] = { median: round(median(summaries.map((summary) => summary.median))), p95: round(median(summaries.map((summary) => summary.p95))), gate: stable(noise) ? "stable" : "noisy", ...noise };
   }
   return { schema: 1, commit: first.commit, machine: first.machine, runs: results.length, recorded, metrics };
 }
@@ -150,7 +152,7 @@ export function baselineOf(results: readonly BenchResult[], recorded: string): B
  * two trees with the same product code must lie within the limit, and there must be one. Elsewhere the runs' own
  * medians decide: a count that stayed put is steady, a value that moved more than the limit is not.
  */
-export function stable(entry: BaselineMetric): boolean {
+export function stable(entry: Pick<BaselineMetric, "spreadPercent" | "spreadAbsolute" | "paired">): boolean {
   if (entry.paired !== undefined) {
     if (entry.paired.pairs === 0) return false;
     return entry.paired.worstPercent === null ? entry.paired.worstDifference === 0 : entry.paired.worstPercent <= STABLE_SPREAD_PERCENT;
@@ -169,7 +171,7 @@ export function noiseMarkdown(baseline: Baseline): string {
     const range = entry.spreadPercent === null ? `${entry.spreadAbsolute} ${unit}` : `${entry.spreadPercent}%`;
     const paired = entry.paired === undefined ? "" : entry.paired.worstPercent === null ? `${entry.paired.worstDifference} ${unit}` : `${signed(entry.paired.medianPercent ?? 0)}%, ${entry.paired.worstPercent}%`;
     const counted = entry.paired === undefined ? "" : `${entry.paired.pairs}, ${entry.paired.unsteady}`;
-    lines.push(`| ${id} | ${entry.median} ${unit} | ${entry.p95} ${unit} | ${range} | ${paired} | ${counted} | ${stable(entry) ? "stable" : "noisy"} |`);
+    lines.push(`| ${id} | ${entry.median} ${unit} | ${entry.p95} ${unit} | ${range} | ${paired} | ${counted} | ${entry.gate} |`);
   }
   return `${lines.join("\n")}\n`;
 }

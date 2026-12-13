@@ -9,7 +9,8 @@ export interface Summary {
   readonly mad: number;
 }
 
-const round = (value: number): number => Math.round(value * 100) / 100;
+/** To two decimals: finer than any metric here is repeatable. */
+export const round = (value: number): number => Math.round(value * 100) / 100;
 
 function sorted(values: readonly number[]): number[] {
   return [...values].sort((a, b) => a - b);

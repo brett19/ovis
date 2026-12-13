@@ -178,9 +178,8 @@ describe("a baseline", () => {
 
   it("keeps the middle of the runs and calls a metric stable only while the runs agree", () => {
     const baseline = baselineOf([run(40, 0), run(41, 0), run(42, 0)], "2026-12-14");
-    expect(baseline.metrics["speed.typing_echo.dom"]).toEqual({ median: 42, p95: 43, spreadPercent: 4.76, spreadAbsolute: 2 });
-    expect(stable(baseline.metrics["speed.typing_echo.dom"]!)).toBe(true);
-    expect(stable(baseline.metrics["correctness.wrong_sends.codex"]!)).toBe(true);
+    expect(baseline.metrics["speed.typing_echo.dom"]).toEqual({ median: 42, p95: 43, gate: "stable", spreadPercent: 4.76, spreadAbsolute: 2 });
+    expect(baseline.metrics["correctness.wrong_sends.codex"]?.gate).toBe("stable");
     const moved = baselineOf([run(40, 0), run(60, 1)], "2026-12-14");
     expect(stable(moved.metrics["speed.typing_echo.dom"]!)).toBe(false);
     expect(stable(moved.metrics["correctness.wrong_sends.codex"]!)).toBe(false);
@@ -188,5 +187,12 @@ describe("a baseline", () => {
 
   it("takes no run that was rejected for load", () => {
     expect(() => baselineOf([run(40, 0), result({}, 9)], "2026-12-14")).toThrow(/rejected for load/);
+  });
+
+  it("takes runs of one commit on one machine only", () => {
+    const elsewhere = { ...run(41, 0), machine: { ...run(41, 0).machine, host: "another-box" } };
+    const later = { ...run(41, 0), commit: { ...run(41, 0).commit, sha: "f".repeat(40) } };
+    expect(() => baselineOf([run(40, 0), elsewhere], "2026-12-14")).toThrow(/more than one commit or machine/);
+    expect(() => baselineOf([run(40, 0), later], "2026-12-14")).toThrow(/more than one commit or machine/);
   });
 });
