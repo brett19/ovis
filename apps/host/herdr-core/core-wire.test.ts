@@ -22,6 +22,7 @@ import { hermesLauncherArgv } from "../fixtures/hermes-installed-launcher.ts";
 import { opencodeRootSessions, opencodeSessionsTitled } from "../agents/opencode/opencode.ts";
 import { OPENCODE_LAST_SEEN_SOURCE } from "../../../packages/protocol/opencode-session.ts";
 import { DRAFT_HOLD_MS, paintedScreen } from "./core-wire-parts.ts";
+import { handlePromptRequest } from "../panes/prompt.ts";
 import { inputLedger, ovisWriter, typingOf, inputController } from "../terminal/input-ledger.ts";
 import { typingLeases } from "../terminal/typing-lease.ts";
 import type { LeaseServerFrame } from "../../../packages/protocol/typing-lease.ts";
@@ -3447,6 +3448,48 @@ describe("herdr-core adapter, the typing lease's write gate", () => {
     });
   }
 
+  it.skipIf(process.platform !== "linux")("does not submit a Codex draft when the queue collapses during terminal.attach", async () => {
+    const home = mkdtempSync(join(tmpdir(), "ovis-hc-queue-"));
+    const id = "01a0c7a1-56d9-7e20-9f08-f7a2d973bc01";
+    mkdirSync(join(home, "sessions"));
+    const file = join(home, "sessions", `rollout-${id}.jsonl`);
+    const questions = [{ title: "Which split?", options: ["train", "test"] }];
+    writeFileSync(file, [
+      { type: "session_meta", payload: { id, cwd: home, source: "cli" } },
+      { type: "response_item", payload: { type: "function_call", name: "request_user_input_async", call_id: "split", arguments: JSON.stringify({ questions }) } },
+    ].map(row => JSON.stringify(row)).join("\n") + "\n");
+    const fd = openSync(file, "r");
+    cleanups.push(() => { closeSync(fd); rmSync(home, { recursive: true, force: true }); });
+    const record = terminal("t1", { cwd: home, status: { app: "codex", state: "working" },
+      foreground: { pid: process.pid, name: "codex", argv: ["codex"], cwd: home } });
+    const collapsed = "• Queued follow-up inputs\n  ? 1 question · 8s\n    alt+↑ to answer\n› Ask Codex to do anything\n";
+    let text = collapsed;
+    let replaced = false;
+    const { cores } = await served([record], {
+      "terminal.read": () => ({ text, complete: true, how: "screen" }),
+      "terminal.keys": ({ keys }) => {
+        expect(keys).toEqual(["alt+up"]);
+        text = "• Queued follow-up inputs\n  Which split?\n  › 1. train\n    2. test\n    3. Other\n  enter submit   ctrl+] skip   alt+↓ main prompt\n";
+        return { turn: 1 };
+      },
+      "terminal.attach": () => {
+        text = collapsed.replace("Ask Codex to do anything", "unfinished personal draft");
+        replaced = true;
+        return { channel: cores.at(-1)!.channel(), terminal: record };
+      },
+    });
+    const url = new URL("http://localhost/api/pane/prompt?pane_id=t1");
+    const read = await handlePromptRequest(new Request(url), url, { codexHome: home });
+    const { prompt } = await read!.json() as { prompt: { question: string; id: string } };
+    expect(prompt?.question).toBe("Which split?");
+    const post = new URL("/api/pane/prompt/answer", url);
+    const body = JSON.stringify({ pane_id: "t1", prompt_id: prompt.id, option_index: 0 });
+    const reply = await handlePromptRequest(new Request(post, { method: "POST", body }), post, { codexHome: home });
+    expect(replaced).toBe(true);
+    expect(reply?.status).toBe(409);
+    expect(cores.flatMap(core => [...core.typed, ...core.automatic])).toEqual([]);
+  });
+
   it.each(["enter", "text"])("drops a card's %s if hc opens the attach after the target changed", async kind => {
     const attaching = Promise.withResolvers<void>();
     const opened = Promise.withResolvers<void>();
@@ -3465,6 +3508,20 @@ describe("herdr-core adapter, the typing lease's write gate", () => {
     await expect(sent).rejects.toMatchObject({ code: "cancelled" });
     expect(cores.flatMap(core => core.typed)).toEqual([]);
     expect(inputLedger.mark("t1")).toBe(before);
+  });
+
+  it("writes nothing when a card changes during terminal.attach", async () => {
+    let current = true;
+    const { cores } = await served([terminal("t1")], {
+      "terminal.attach": () => {
+        current = false;
+        return { channel: cores.at(-1)!.channel(), terminal: terminal("t1") };
+      },
+    });
+    const sending = inputController.sendText(ovisWriter("card"), "t1", "y", { confirm: async () => current });
+    await expect(sending).rejects.toMatchObject({ code: "cancelled" });
+    expect(current).toBe(false);
+    expect(cores.flatMap(core => core.typed)).toEqual([]);
   });
 
   it("asks a card's confirmation again after the revoke: one refused then types nothing (#4)", async () => {

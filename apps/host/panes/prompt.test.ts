@@ -7576,10 +7576,12 @@ Enter to select · ↑/↓ to navigate · Esc to cancel
         if (sent === "alt+up") pane.screen = `• ${said}\n` + open(0);
         if (sent === "down") {
           at += 1;
-          appendFileSync(pane.rollout!, ask("call_2"));
           pane.screen = `• ${said}\n` + open(at);
         }
-        if (sent === "enter") pane.screen = "› Ask Codex to do anything\n";
+        if (sent === "enter") {
+          appendFileSync(pane.rollout!, ask("call_2"));
+          pane.screen = "› Ask Codex to do anything\n";
+        }
       };
       expect(await answer(queued.id, { option_index: 1 }, { codexHome: home })).toEqual({ status: 200, code: undefined });
       expect(pane.sent).toEqual(["alt+up", "down", "enter"]);
@@ -7594,6 +7596,52 @@ Enter to select · ↑/↓ to navigate · Esc to cancel
       expect(pane.sent).toEqual(["alt+up", "alt+down"]);
     });
   });
+
+  test.each(["cursor", "same-label skip", "custom", "edited input"])(
+    "verifies the Codex menu after the final conversation lookup: %s", async scenario => {
+      const said = "The training data is split by date, so the evaluation never sees a later example.";
+      const collapsed = `• ${said}\n• WAITING\n• Queued follow-up inputs\n  ? 1 question · 8s\n    alt+↑ to answer\n› Ask Codex to do anything\n`;
+      const open = (at: number, draft = "Other") => `• ${said}\n• Queued follow-up inputs\n  Which split?\n  ${at === 0 ? "›" : " "} 1. train\n  ${at === 1 ? "›" : " "} 2. test\n  ${at === 2 ? "›" : " "} 3. ${draft}\n  enter submit   ctrl+] skip   alt+↓ main prompt\n`;
+      await withPane("codex", "working", collapsed, async pane => {
+        const home = join(pane.root, "codex");
+        pane.cwd = pane.root;
+        mkdirSync(join(home, "sessions"), { recursive: true });
+        const path = join(home, "sessions", "rollout.jsonl");
+        const ask = (id: string) => ({ type: "response_item", payload: { type: "function_call", name: "request_user_input_async", call_id: id,
+          arguments: JSON.stringify({ questions: [{ title: "Which split?", options: ["train", "test"] }] }) } });
+        writeFileSync(path, [
+          { type: "session_meta", payload: { id: "original", source: "cli" } },
+          { type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: said }] } },
+          ask("first"),
+        ].map(entry => JSON.stringify(entry)).join("\n") + "\n");
+        pane.rollout = path;
+        const queued = (await card(home))!;
+        expect(queued.question).toBe("Which split?");
+        const custom = scenario === "custom" || scenario === "edited input";
+        let at = 0;
+        pane.onSent = key => {
+          if (key === "alt+up") pane.screen = open(0);
+          if (key === "down") pane.screen = open(++at);
+          if (key === "text:private") pane.screen = open(at, "private");
+          if (key === "enter") pane.screen = "› Ask Codex to do anything\n";
+        };
+        const beforeKey = async () => {
+          if (!pane.sent.includes(custom ? "text:private" : "down")) return;
+          pane.onProcessInfo = () => {
+            pane.onProcessInfo = undefined;
+            if (scenario === "cursor") pane.screen = open(0);
+            if (scenario === "same-label skip") appendFileSync(path, JSON.stringify(ask("replacement")) + "\n");
+            if (scenario === "edited input") pane.screen = open(at, "different");
+          };
+        };
+        const response = await answer(queued.id, custom ? { custom_text: "private" } : { option_index: 1 }, { codexHome: home, beforeKey });
+        expect(response.status).toBe(scenario === "custom" ? 200 : 409);
+        const expected = custom ? ["alt+up", "down", "down", "text:private"] : ["alt+up", "down"];
+        if (scenario === "custom") expected.push("enter");
+        expect(pane.sent).toEqual(expected);
+      });
+    },
+  );
 
   test.each(["replacement call", "call during open", "call after move", "switch after moving", "switch before typing", "switch before Enter", "missing history"])(
     "refuses a stale collapsed Codex answer with identical labels: %s", async scenario => {
