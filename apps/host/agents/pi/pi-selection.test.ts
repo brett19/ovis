@@ -35,9 +35,9 @@ function fixture() {
   const processes = [{ pid: 42, argv: ["pi"] }];
   const agent = { agent: "pi", agent_status: "idle", pane_id: "p", terminal_id: "t", tab_id: "tab",
     workspace_id: "w", focused: true, revision: 1 } as const;
-  const resolve = (after?: () => void, reported?: string) => piTranscriptPath("p", undefined, {
+  const resolve = (after?: () => void, reported?: string, requireBranch = false) => piTranscriptPath("p", undefined, {
     agent: { ...agent, agent_session: reported ? { agent: "pi", source: "herdr:pi", kind: "path", value: reported } : null },
-    processes, environOf: () => [`PI_CODING_AGENT_DIR=${profile}`], confirmExtensionSession: true,
+    processes, environOf: () => [`PI_CODING_AGENT_DIR=${profile}`], confirmExtensionSession: true, requireBranch,
     processesAfter: async () => { after?.(); return processes; },
   });
   const start = (branch: readonly unknown[], file = path) => bridge.start({ hasUI: true,
@@ -73,6 +73,7 @@ unix("without the extension, a session in the same store does not select a conve
 unix("a native report pins the file but cannot override a live branch or a conflicting fork", async () => {
   const f = fixture();
   expect(await f.resolve(undefined, f.path)).toMatchObject({ path: f.path });
+  expect(await f.resolve(undefined, f.path, true)).toBeNull();
   await f.start([prompt, left]);
   expect(await f.resolve(undefined, f.path)).toMatchObject({ path: f.path, selection: { leaf: "left" } });
   expect(await f.resolve(undefined, `${f.path}.other.jsonl`)).toBeNull();

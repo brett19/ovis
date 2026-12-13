@@ -327,8 +327,9 @@ export async function piTranscriptPath(
   }
   const bridge = piProcesses.length === 1 ? await piForegroundBridge(paneId, undefined, { ...options, processes: piProcesses }) : null;
   const live = bridge && await extensionSession(bridge, options.confirmExtensionSession === true);
-  if (options.requireBranch && !live?.selection) return null;
-  if (bridge && (!live || (options.confirmExtensionSession && !live.selection))) return null;
+  // A reported file alone can serve history, never authorize a pending write.
+  if (options.requireBranch && options.confirmExtensionSession && !live?.selection) return null;
+  if (bridge && (!live || ((options.requireBranch || options.confirmExtensionSession) && !live.selection))) return null;
   if (options.confirmExtensionSession && live && !absent && live.path !== session.value) return null;
   const reported = live?.path ?? (absent ? null : session.value);
   if (reported === null) return null;
