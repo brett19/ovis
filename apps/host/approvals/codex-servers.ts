@@ -85,6 +85,8 @@ export class CodexServers {
     try {
       watcher = watch(served.dir, (_event, name) => { if (name === SOCKET_NAME) check(); });
       watcher.on("error", () => finish(false));
+      // macOS can report only the launch file and omit the socket creation.
+      look = setTimeout(check, SOCKET_LOOK_MS);
     } catch {
       return finish(false);
     }
