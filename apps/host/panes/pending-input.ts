@@ -266,6 +266,7 @@ export class PendingInputs<Owner, Lease> {
   agentOnly(paneId: string, id: string): boolean { const item = this.records.get(id); return item?.paneId === paneId && item.message.agent_only === true; }
 
   resendTarget(id: string): string | undefined { return this.records.get(id)?.identity.pendingTarget; }
+  resendAgySelection(id: string): string | undefined { return this.records.get(id)?.identity.agySelection; }
 
   holds(paneId: string): boolean { return [...this.records.values()].some((item) => item.paneId === paneId); }
 

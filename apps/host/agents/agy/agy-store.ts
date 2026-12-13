@@ -207,7 +207,28 @@ export async function agyPaneProcess(
   return descendants?.length === 1 ? descendants[0]! : null;
 }
 
+// A read through Chat also counts as a visit. Returning to the same PID and file must not revive
+// a previous answer or pending send. Eviction forgets the visit, never reuses its identity.
+const visits = new Map<string, { store: AgyStore | null; id: string }>();
+
+export function agyVisit(paneId: string): string | undefined {
+  return visits.get(paneId)?.id;
+}
+
 export async function resolveAgyStore(pane: Pick<HerdrPane, "agent" | "pane_id">): Promise<AgyStore | null> {
+  const id = pane.pane_id;
+  const before = visits.get(id);
+  const store = await readAgyStore(pane);
+  const current = visits.get(id);
+  if (current && (store ? sameAgyStore(store, current.store) : !current.store)) return store;
+  // An older lookup cannot replace a newer observation.
+  if (before !== current) return null;
+  visits.set(id, { store, id: crypto.randomUUID() });
+  if (visits.size > 4096) visits.delete(visits.keys().next().value!);
+  return store;
+}
+
+async function readAgyStore(pane: Pick<HerdrPane, "agent" | "pane_id">): Promise<AgyStore | null> {
   if (pane.agent !== "agy" || (process.platform !== "linux" && process.platform !== "darwin")) return null;
   try {
     const owner = await agyPaneProcess(pane.pane_id);

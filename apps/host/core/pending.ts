@@ -269,6 +269,7 @@ export function createPendingDelivery({ options, clients, attachments, sight, se
    * proof a page counts on its own clock, and one set back must not stretch it.
    */
   const completed: Array<{ paneId: string; key: string; id: string; outcome: "sent" | "discarded" | "consumed" | "held" | "uncertain" | "sending"; at: number; /** a resend's text, when one sent it */ hash?: string;
+    agySelection?: string | undefined;
     /** a `sending` claim whose pane ended while its send was on its way: its held receipt is not put back */ gone?: true }> = [];
   const elapsed = (): number => performance.now();
   /**
@@ -1084,6 +1085,10 @@ export function createPendingDelivery({ options, clients, attachments, sight, se
     if (!launchBound.has(item)) return "bound";
     const { identity, shellPid, processes, held } = await currentIdentity(item.paneId, item.identity.processPid ?? null);
     if (launchGone(item, identity, shellPid, processes)) return "ended";
+    // A mismatch here must end the attempt, not just prevent learn() from overwriting the original.
+    if (item.identity.agySelection !== undefined && item.identity.agySelection !== identity.agySelection) {
+      throw new HerdrError(TARGET_CHANGED.code, TARGET_CHANGED.message);
+    }
     if (identity.terminalId === item.identity.terminalId && identity.agent === null) return "wait";
     learn(item, identity, shellPid, processes, held);
     return "bound";
@@ -1210,7 +1215,7 @@ export function createPendingDelivery({ options, clients, attachments, sight, se
       if (ended !== undefined && Date.parse(message.created_at) <= ended) continue;
       if (existing >= 0) completed.splice(existing, 1);
       const at = elapsed();
-      completed.push({ paneId, key: kept, id: message.id, outcome: "held", at });
+      completed.push({ paneId, key: kept, id: message.id, outcome: "held", at, agySelection: pending.resendAgySelection(message.id) });
       pushResumed(owner, paneId, kept, heldPart([{ id: message.id, at }]));
     }
     for (const item of removed ?? []) {

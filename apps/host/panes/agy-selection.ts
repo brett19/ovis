@@ -4,12 +4,13 @@ import { paneRead } from "../herdr/client.ts";
 import { writtenSessions } from "./transcript-state.ts";
 import { FileBusyError } from "../platform/file-pool.ts";
 import { agyCatalogOffThread, agyDatabasePath, AgyUnavailable } from "../agents/agy/agy.ts";
-import { agyFreshSession, resolveAgyStore, sameAgyStore } from "../agents/agy/agy-store.ts";
+import { agyFreshSession, agyVisit, resolveAgyStore, sameAgyStore } from "../agents/agy/agy-store.ts";
 
 /** Private generation for pane writes and card IDs. Not a session-addressable transport. */
 export async function agySelection(paneId: string): Promise<string | null> {
   const pane = { agent: "agy", pane_id: paneId };
   const store = await resolveAgyStore(pane);
+  const visit = agyVisit(paneId);
   if (store) {
     const stat = (path: string) => lstatSync(path, { throwIfNoEntry: false, bigint: true });
     const transcript = stat(store.path);
@@ -25,17 +26,18 @@ export async function agySelection(paneId: string): Promise<string | null> {
         if (error instanceof AgyUnavailable || error instanceof FileBusyError) return null;
         throw error;
       }
-      if (!sameAgyStore(store, await resolveAgyStore(pane)) || stat(store.path)
+      if (!sameAgyStore(store, await resolveAgyStore(pane)) || visit !== agyVisit(paneId) || stat(store.path)
         || writtenSessions.has(`agy-transcript\0${store.path}`)) return null;
       const current = stat(path);
       if (current?.dev !== file.dev || current.ino !== file.ino) return null;
     }
     return createHash("sha256").update(JSON.stringify([
-      store.pid, store.started, store.session, path, String(file.dev), String(file.ino),
+      visit, store.pid, store.started, store.session, path, String(file.dev), String(file.ino),
     ])).digest("hex");
   }
   // A proven unused process may accept its first message, but never inherit a queued
   // message or answer from a conversation whose lock just disappeared.
   const screen = await paneRead({ paneId, source: "detection", format: "text" });
-  return agyFreshSession(pane, screen.text);
+  const fresh = await agyFreshSession(pane, screen.text);
+  return fresh && visit === agyVisit(paneId) ? `${fresh}:${visit}` : null;
 }

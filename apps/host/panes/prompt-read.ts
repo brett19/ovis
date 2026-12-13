@@ -99,11 +99,16 @@ export async function readPrompt(paneId: string, codexHome?: string, openCodeSta
   const status = waitStatus(pane, agent);
   const turns = answerTurns.get(paneId) ?? 0, claudeRead = agent === "claude" ? ++claudeReads : 0;
   const occurrence = claudeRead === 0 ? undefined : askings.get(paneId)?.n;
+  // A pane read addresses the terminal, not a conversation. Bracket the entire read, including fallback parsing.
+  const beforeAgy = agent === "agy" ? await agySelection(paneId) : undefined;
   const known = await readKnownPrompt(paneId, pane, agent, codexHome, panes, openCodeStateDir, openCodeState, signal, true);
   if (epoch !== promptEpoch || known.stale) return { agent, status, prompt: null, pane, panes, snapshot, stale: true };
   const fallback = await fallbackCard(paneId, agent, status, known);
-  const agyTarget = agent === "agy" && (fallback ?? known).prompt ? await agySelection(paneId) : undefined;
-  if (agyTarget === null || epoch !== promptEpoch || !codexSelectionCurrent(pane)) return { agent, status, prompt: null, pane, panes, snapshot, stale: true };
+  const agyTarget = (fallback ?? known).prompt ? beforeAgy : undefined;
+  if (agyTarget === null || (agyTarget !== undefined && await agySelection(paneId) !== agyTarget)) {
+    return { agent, status, prompt: null, pane, panes, snapshot, stale: true };
+  }
+  if (epoch !== promptEpoch || !codexSelectionCurrent(pane)) return { agent, status, prompt: null, pane, panes, snapshot, stale: true };
   const selection = agyTarget ?? pane.agent_session?.selection;
   if (claudeRead !== 0) {
     let obsolete = signal?.aborted === true;

@@ -9,6 +9,7 @@ import { type Client, type SocketLike, connectionOf, send } from "./connections.
 import { ATTACH_HELD_MESSAGE } from "./terminal-process.ts";
 import type { HerdrPane, PendingMessage, PendingRemoval } from "../../../packages/protocol/protocol.ts";
 import { HerdrError, type ProcessInfo } from "../herdr/client.ts";
+import { agyVisit } from "../agents/agy/agy-store.ts";
 import { noteSubmitted, piRunsCommand, piListsTemplate, prepareCommandSend } from "../panes/command-sends.ts";
 import { shownInputBox } from "../agents/claude/claude-input.ts";
 import { capabilities } from "../runtime/capabilities.ts";
@@ -40,7 +41,7 @@ export type PendingFramesContext = {
   elapsed: () => number;
   resumeKey: (client: Client, paneId: string, id?: string) => string | undefined;
   PI_RESUME_MS: number;
-  completed: { paneId: string; key: string; id: string; outcome: "sent" | "discarded" | "consumed" | "held" | "uncertain" | "sending"; at: number; hash?: string; gone?: true; }[];
+  completed: { paneId: string; key: string; id: string; outcome: "sent" | "discarded" | "consumed" | "held" | "uncertain" | "sending"; at: number; hash?: string; gone?: true; agySelection?: string | undefined; }[];
   submitting: Set<string>;
   requestBook: (client: Client) => PendingRequestBook<SubmitReply>;
   requestFingerprint: (message: Frame<"submit">, agentOnly: boolean) => string;
@@ -169,6 +170,14 @@ export function createPendingFrames({ options, clients, attachments, serialize, 
         catch (error) { const fault = pendingFault(error, options.herdrFailure); result(false, fault.code, fault.message); return; }
       }
       const arrivedAt = Date.now();
+      // An earlier input can keep the pane's serialized lane busy across a conversation switch.
+      // The first owner learned only after waiting cannot speak for the sender, either.
+      const submittedAgy = agyVisit(message.pane_id);
+      const requireAgy = (identity: PendingIdentity) => {
+        if (identity.agent === "agy" && agyVisit(message.pane_id) !== submittedAgy) {
+          throw new HerdrError(TARGET_CHANGED.code, TARGET_CHANGED.message);
+        }
+      };
       try {
         // An authenticated machine bridge has already scoped the correlator to its
         // downstream principal (RelayReceiptIds); a bare unpaired socket has not.
@@ -210,6 +219,7 @@ export function createPendingFrames({ options, clients, attachments, serialize, 
             const acceptWaitingCard = capabilities().agents === "reported" || message.delivery === "hold" || cardWaiting(message.pane_id);
             const context = await pendingContext(client, message.pane_id, lease!, undefined, false, false, acceptWaitingCard);
             const requireTarget = () => {
+              requireAgy(context.identity);
               if (message.pending_target !== undefined && (context.identity.codexSelection === undefined
                 || sessionBinding(context.pane, options.currentLifetime?.()) !== message.pending_target || !codexSelectionCurrent(context.pane))) {
                 throw new HerdrError(TARGET_CHANGED.code, TARGET_CHANGED.message);
@@ -280,7 +290,7 @@ export function createPendingFrames({ options, clients, attachments, serialize, 
         // and for one whose pane was not ready yet as it came, its page leaving the pane meanwhile is noted (holdRequested)
         const way = queuable && arrived === null ? askFirstMessage(client.data.connectionId) as Asked : null;
         way?.at(message.pane_id);
-        const dispatch = async () => {
+        const dispatch = async (heldAgy?: string) => {
           // a message that was queued after all (below) is answered from its record when its frame comes again, asked in
           // the frame's turn as the choice below is: listed once, and never typed again once it was sent or discarded
           if (queuable && pendingRequests.get(client)?.has(message.id)) { recorded = requestBook(client).get(message.id, fingerprint); return; }
@@ -294,6 +304,7 @@ export function createPendingFrames({ options, clients, attachments, serialize, 
             if (way?.left) throw new HerdrError("pending_lease_lost", "This message's page left the pane while it waited its turn; nothing was typed");
             const lease = arrived ?? pendingLease(client, message.pane_id);
             const context = await pendingContext(client, message.pane_id, lease);
+            requireAgy(context.identity);
             if (Date.now() - arrivedAt > (options.submitDeadlineMs ?? SUBMIT_DEADLINE_MS)) throw new HerdrError("submit_timeout", "This message waited too long; nothing was typed");
             const queued = await requestBook(client).run(message.id, fingerprint, async (): Promise<SubmitReply> => {
               const noPiSession = await pinPiSession(message.pane_id, context.identity);
@@ -305,9 +316,12 @@ export function createPendingFrames({ options, clients, attachments, serialize, 
           }
           if (message.typed === true && ompStarts.has(message.pane_id)) linesTyped.set(message.pane_id, (linesTyped.get(message.pane_id) ?? 0) + 1);
           const current = message.typed === true ? null : await currentIdentity(message.pane_id);
+          if (current) requireAgy(current.identity);
           if (message.resend_id !== undefined) {
             const stored = pending.resendTarget(message.resend_id);
-            if ((stored !== undefined && stored !== message.pending_target)
+            // The sender's record can expire before its held receipt. Never bind an unknown copy to today's Agy.
+            const originalAgy = pending.resendAgySelection(message.resend_id) ?? heldAgy;
+            if (originalAgy !== current?.identity.agySelection || (stored !== undefined && stored !== message.pending_target)
               || (message.pending_target !== undefined && (!current || current.identity.codexSelection === undefined
                 || sessionBinding(current.pane, options.currentLifetime?.()) !== message.pending_target || !codexSelectionCurrent(current.pane)))) {
               throw new HerdrError(TARGET_CHANGED.code, TARGET_CHANGED.message);
@@ -369,7 +383,7 @@ export function createPendingFrames({ options, clients, attachments, serialize, 
             let sent: Awaited<ReturnType<typeof pending.resend>>;
             try {
               sent = await pending.resend(pane, id, hash, async () => {
-                try { await dispatch(); typedNow = true; return { ok: true }; }
+                try { await dispatch(held?.agySelection); typedNow = true; return { ok: true }; }
                 catch (error) { return { ok: false, ...pendingFault(error, options.herdrFailure) }; }
               }, message.resend_generation);
             } catch (error) {

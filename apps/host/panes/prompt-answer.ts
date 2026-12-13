@@ -119,7 +119,7 @@ export async function answerPrompt(request: Pick<Request, "signal">, body: Promp
         if (parsedPrompt !== undefined && agentDriver(keyAgent).prompt?.live?.closed(paneId, parsedPrompt)) throw new KeyRefused();
       };
       const verifyThenSend = async <T>(look: AbortSignal, guardUntil: number | null, readUntil: number,
-        same: (shown: ParsedPrompt | null, screen: string, settled: ParsedPrompt | null) => boolean, write: (shown: ParsedPrompt | null) => T,
+        same: (shown: ParsedPrompt | null, screen: string, settled: ParsedPrompt | null) => boolean, write: (shown: ParsedPrompt | null, screen: string | null) => T,
         screenOnly: boolean | "editor" | "omp-form-draft" = false): Promise<T> => {
         const guarding = guardKey(body.pane_id, agent, look);
         guarding.catch(() => undefined);
@@ -174,7 +174,7 @@ export async function answerPrompt(request: Pick<Request, "signal">, body: Promp
         // and a gjc ask call replaced in its session file during the final screen read takes no key or paste
         if (parsedPrompt !== undefined && liveQuestion?.closed(body.pane_id, parsedPrompt)) throw new KeyRefused();
         if (parsedPrompt?.gjcCall !== undefined && !gjcCallStillOpenInFile(parsedPrompt.gjcCall)) throw new KeyRefused();
-        return write(shown);
+        return write(shown, screen);
       };
       // Next goes on to another question and never answers this one: not with an answer in the same body, and not
       // where the card has no supported move (OpenCode would take it as an answer).
@@ -713,7 +713,7 @@ export async function answerPrompt(request: Pick<Request, "signal">, body: Promp
         const sendStep = async (step: AnswerStep, move: boolean, more: boolean): Promise<void> => {
           const readUntil = now() + SETTLE_MS;
           const look = agent === "pi" ? deadline : lapsesIn(SETTLE_MS);
-          const write = async (expected?: ParsedPrompt | null): Promise<void> => {
+          const write = async (expected?: ParsedPrompt | null, verifiedScreen?: string | null): Promise<void> => {
             const first = !move && !committed;
             if (!move) committed = true;
             // asked again right before herdr writes: a question known to have ended since the last read takes no committing
@@ -740,7 +740,11 @@ export async function answerPrompt(request: Pick<Request, "signal">, body: Promp
               return !confirmationRefused;
             } : agyTarget === undefined ? undefined : async () => {
               const signal = AbortSignal.any([look, deadline]);
-              confirmationRefused = !asked() || agyTarget !== await untilAborted(agySelection(body.pane_id), signal);
+              // Even within one conversation the question (or its cursor) may change while connecting.
+              confirmationRefused = !asked() || agyTarget !== await untilAborted(agySelection(body.pane_id), signal)
+                || (verifiedScreen !== undefined && (!verifiedScreen
+                  || verifiedScreen !== await untilAborted(liveScreen(body.pane_id), signal)
+                  || agyTarget !== await untilAborted(agySelection(body.pane_id), signal)));
               return !confirmationRefused && asked();
             };
             try {
@@ -758,11 +762,12 @@ export async function answerPrompt(request: Pick<Request, "signal">, body: Promp
           const guardUntil = agent === "pi" ? null : now() + SETTLE_MS;
           const lettaTyping = committed && responder === "letta-model" && body.custom_text !== undefined;
           const claudeDown = responder === "claude-question" && parsed.multi_select && step.keys?.[0] === KEY.down;
-          const gjcEditorPaste = committed && !customTyped && responder === "fallback-gjc-menu" && step.text !== undefined && parsed.gjcCall !== undefined;
+          const editorPaste = committed && !customTyped && step.text !== undefined
+            && ((responder === "fallback-gjc-menu" && parsed.gjcCall !== undefined) || (responder === "agy-question" && agyWriteInOpened));
           const codexNotesPaste = committed && responder === "codex-question" && step.text !== undefined;
           const typedEditor = customTyped && step.keys?.length === 1 && (step.keys[0] === KEY.enter || claudeDown) ? editorAnswer : undefined;
           const ompEnter = responder === "omp-form" && step.keys?.[0] === KEY.enter;
-          if (!committed || responder === "copilot-question" || responder === "omp-form" || togglesInPlace() || lettaTyping || typedEditor || gjcEditorPaste || codexNotesPaste) {
+          if (!committed || responder === "copilot-question" || responder === "omp-form" || togglesInPlace() || lettaTyping || typedEditor || editorPaste || codexNotesPaste) {
             const onCursor = !move && (step.keys?.every((key) => key === KEY.enter || key === KEY.space) ?? false);
             const { written } = await verifyThenSend(look, guardUntil, readUntil,
               (shown, screen, settled) => {
@@ -771,7 +776,7 @@ export async function answerPrompt(request: Pick<Request, "signal">, body: Promp
                   const notes = parseCodexNotes(screen, typedEditor?.text);
                   return notes !== null && liveQuestion?.bind(body.pane_id, notes).id === parsed.id;
                 }
-                if (gjcEditorPaste) {
+                if (editorPaste) {
                   if (!asks() || request.signal.aborted) return false;
                   return inlineEditorMatches(shown, screen, "");
                 }
@@ -799,8 +804,8 @@ export async function answerPrompt(request: Pick<Request, "signal">, body: Promp
                   return other ? other.ticked === customTyped && other.text === (ompDraft ?? "") : !customTyped;
                 }
                 return lettaTyping ? lettaSearchShown(shown, parsed, lettaSearch) : sameQuestion(shown, screen, onCursor, settled);
-              }, shown => ({ written: write(shown) }),
-              ompEnter && customTyped ? "omp-form-draft" : typedEditor || gjcEditorPaste || codexNotesPaste ? "editor"
+              }, (shown, screen) => ({ written: write(shown, screen) }),
+              ompEnter && customTyped ? "omp-form-draft" : typedEditor || editorPaste || codexNotesPaste ? "editor"
                 : interaction !== undefined || responder === "pi-question" || responder === "pi-confirm" || responder.startsWith("fallback"));
             await written;
           } else {

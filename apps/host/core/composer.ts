@@ -880,7 +880,12 @@ export function createSubmitText({ currentLifetime, options, lastTyped, attachme
           }
           inTime();
           const sentAt = Date.now();
-          const delivery = inputController.promptAgent(writer, paneId, closeMention(sent), mayType).catch(firstWriteFailure);
+          const confirm = agyTarget === undefined ? undefined : async () => {
+            if (agyTarget === await agySelection(paneId).catch(() => null)) return true;
+            refused = new HerdrError("pending_target_changed", "The pane changed. Check the agent session before sending.");
+            return false;
+          };
+          const delivery = inputController.promptAgent(writer, paneId, closeMention(sent), mayType, confirm).catch(firstWriteFailure);
           bindCommandProcess(paneId, command, seen, pane);
           await delivery;
           // herdr's prompt already sent the Enter that queues a working Grok's follow-up. A failure
