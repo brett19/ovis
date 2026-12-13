@@ -43,7 +43,7 @@ async function fixture() {
   writeFileSync(path, [{ type: "session", version: 3, id: "header" }, prompt, a, b].map(line).join(""));
   let branch: Array<{ id: string }> = [];
   const select = async (...entries: Array<{ id: string }>) => {
-    branch = [prompt, ...entries];
+    branch = entries.length ? [prompt, ...entries] : [];
     await bridge.start({ hasUI: true, sessionManager: { getSessionFile: () => path, getBranch: () => branch } });
   };
   await select(a);
@@ -59,20 +59,24 @@ async function fixture() {
   const resolve = pi.piTranscriptPath;
   const f = { a, b, path, bus, select, pane, snapshot, leaf: () => branch.at(-1)?.id,
     add: (entry: { id: string }) => branch.push(entry), after: async () => {}, checked: false };
-  spyOn(pi, "piTranscriptPath").mockImplementation(async (id, dir, opts = {}) => {
+  spyOn(pi, "piTranscriptPath").mockImplementation(async (id, dir, opts) => {
     const found = await resolve(id, dir, {
       ...opts, agent: pane, processes, environOf: () => [`PI_CODING_AGENT_DIR=${root}`],
       processesAfter: async () => { await f.after(); return processes; },
     });
-    if (opts.confirmExtensionSession && pane.agent_status === "idle") f.checked = true;
+    if (opts?.confirmExtensionSession && pane.agent_status === "idle") f.checked = true;
     return found;
   });
   return f;
 }
 
-it.skipIf(process.platform === "win32").each(["paste", "Enter", "ABA", "active receipt", "abandoned receipt", "early switch", "during paste"])(
+unix.each(["paste", "Enter", "ABA", "active receipt", "abandoned receipt", "early switch", "during paste",
+  "admission", "admission ABA", "cold", "connected paste", "connected Enter", "connected Enter ABA",
+  "immediate admission", "immediate connected paste", "immediate connected Enter", "immediate stable", "immediate cold"])(
   "queued Pi %s", async (mode) => {
     const f = await fixture();
+    const immediate = mode.startsWith("immediate");
+    if (mode.endsWith("cold")) await f.select();
     const writes: string[] = [], frames: ServerMessage[] = [];
     const owner = {
       data: connectionData({ deviceId: undefined, readOnly: false }), getBufferedAmount: () => 0,
@@ -90,15 +94,18 @@ it.skipIf(process.platform === "win32").each(["paste", "Enter", "ABA", "active r
     const delivery = createPendingDelivery({
       options: { submitDelayMs: 0 }, clients: new Set([owner]), attachments: new Map(),
       sight: (() => ({ facts: () => facts, write: () => {} })) as unknown as Parameters<typeof createPendingDelivery>[0]["sight"],
-      serialize, lastTyped: new Map(), submitText: async () => {}, authorizeSocket: () => {}, clientSnapshot: f.snapshot,
+      serialize, lastTyped: new Map(), submitText: async () => { writes.push("unpinned composer"); }, authorizeSocket: () => {}, clientSnapshot: f.snapshot,
       omo: { sessionOf: () => null }, SUBMIT_DEADLINE_MS: 45000, SUBMIT_DELAY_MS: 0, TYPED_SETTLE_MS: 0,
     });
     let switched = false;
+    const navigate = async () => {
+      switched = true;
+      await f.select(f.b);
+      if (mode.endsWith("ABA")) await f.select(f.a);
+    };
     spyOn(client, "paneRead").mockImplementation(async () => {
       if (!switched && f.checked && (mode === "paste" && !writes.length || (mode === "Enter" || mode === "ABA") && writes.length === 1)) {
-        switched = true;
-        await f.select(f.b);
-        if (mode === "ABA") await f.select(f.a);
+        await navigate();
       }
       f.checked = false;
       return { text: "" } as Awaited<ReturnType<typeof client.paneRead>>;
@@ -107,11 +114,13 @@ it.skipIf(process.platform === "win32").each(["paste", "Enter", "ABA", "active r
       if ((confirm && !await confirm()) || (guard && !guard())) throw new client.HerdrError("cancelled", "refused");
     };
     spyOn(client, "paneSendText").mockImplementation(async (_pane, _text, _socket, guard, confirm) => {
+      if (mode.includes("connected paste")) await navigate();
       await permit(guard, confirm);
       writes.push(`paste:${f.leaf()}`);
       if (mode === "during paste") await f.select(f.b);
     });
     spyOn(client, "paneSendKeys").mockImplementation(async (_pane, keys, _socket, guard, confirm) => {
+      if (mode.includes("connected Enter")) await navigate();
       await permit(guard, confirm);
       writes.push(`${keys.join(",")}:${f.leaf()}`);
       if (mode.endsWith("receipt")) {
@@ -121,21 +130,34 @@ it.skipIf(process.platform === "win32").each(["paste", "Enter", "ABA", "active r
         if (live) f.add(entry);
       }
     });
-    await delivery.pendingFrames.submit(owner, { type: "submit", id: 1, pane_id: "p", text: "FOLLOWUP", payload: "FOLLOWUP", delivery: "queue" });
-    expect(delivery.pending.list(owner, "p")[0]?.state).toBe("queued");
+    if (mode.includes("admission") || mode.endsWith("cold")) {
+      const gate = Promise.withResolvers<void>();
+      tail = gate.promise;
+      const pending = delivery.pendingFrames.submit(owner, { type: "submit", id: 1, pane_id: "p", text: "FOLLOWUP",
+        payload: "FOLLOWUP", delivery: immediate ? "immediate" : "queue" });
+      // A socket round-trip lets the pre-lane selection settle while the serialized writer is blocked.
+      await pi.piTranscriptPath("p", undefined, { confirmExtensionSession: true });
+      await navigate();
+      gate.resolve();
+      await pending;
+    } else {
+      await delivery.pendingFrames.submit(owner, { type: "submit", id: 1, pane_id: "p", text: "FOLLOWUP",
+        payload: "FOLLOWUP", delivery: immediate ? "immediate" : "queue" });
+      if (!immediate) expect(delivery.pending.list(owner, "p")[0]?.state).toBe("queued");
+    }
     if (mode === "early switch") await f.select(f.b);
     f.pane.agent_status = "idle";
     delivery.pending.status("p", "idle");
     delivery.drainPending("p");
     await serialize("p", () => {});
     await serialize("p", () => {});
-    if (mode.endsWith("receipt")) {
+    if (mode.endsWith("receipt") || mode === "immediate stable") {
       expect(writes).toEqual(["paste:A", "Enter:A"]);
       const outcomes = frames.flatMap(frame => frame.type === "pending-messages" ? (frame.removed ?? []).map(x => x.outcome) : []);
       expect(outcomes.includes("consumed")).toBe(mode === "active receipt");
     } else {
-      if (["paste", "Enter", "ABA"].includes(mode)) expect(switched).toBe(true);
-      expect(writes).toEqual(mode === "paste" || mode === "early switch" ? [] : ["paste:A"]);
+      if (mode !== "early switch" && mode !== "during paste") expect(switched).toBe(true);
+      expect(writes).toEqual(mode.includes("Enter") || mode === "ABA" || mode === "during paste" ? ["paste:A"] : []);
     }
   },
 );
