@@ -24,7 +24,7 @@ const herdr = () => ({
 it("sends one long input line to the pane's agent as its prompt, not typed raw", async () => {
   const { prompt, typed, keys } = herdr();
   await submitter()("w:p1", LONG, LONG, Date.now(), true);
-  expect(prompt).toHaveBeenCalledWith("w:p1", LONG, undefined, expect.any(Function), expect.objectContaining({ paneId: "w:p1" }));
+  expect(prompt).toHaveBeenCalledWith("w:p1", LONG, undefined, expect.any(Function), expect.objectContaining({ paneId: "w:p1" }), undefined);
   expect(typed).not.toHaveBeenCalled();
   expect(keys).not.toHaveBeenCalled();
 });

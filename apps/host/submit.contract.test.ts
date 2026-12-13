@@ -637,7 +637,7 @@ describe("WebSocket submit", () => {
           const result = socket.result(37);
           socket.send({ type: "submit", id: 37, pane_id: agent.pane, text, payload });
           expect(await result).toMatchObject({ ok: true });
-          expect(prompt).toHaveBeenCalledWith(agent.pane, `${text}${ending === "\\" ? " " : ""}`, undefined, expect.any(Function), composerHand(agent.pane));
+          expect(prompt).toHaveBeenCalledWith(agent.pane, `${text}${ending === "\\" ? " " : ""}`, undefined, expect.any(Function), composerHand(agent.pane), undefined);
           expect(sendText).toHaveBeenCalledWith(agent.pane, paste(`first line\rlast${ending}${ending === "\\" ? " " : ""}`), undefined, expect.any(Function), undefined, undefined, composerHand(agent.pane));
           expect(sendKeys).toHaveBeenCalledWith(agent.pane, ["Enter"], undefined, expect.any(Function), undefined, undefined, composerHand(agent.pane));
         } finally {
@@ -710,7 +710,7 @@ describe("WebSocket submit", () => {
     try {
       socket.send({ type: "submit", id: 29, pane_id: agent.pane, text: "chat message", payload: "chat message" });
       expect(await socket.result(29)).toMatchObject({ ok: true, pane_id: agent.pane });
-      expect(prompt).toHaveBeenCalledWith(agent.pane, "chat message", undefined, expect.any(Function), composerHand(agent.pane));
+      expect(prompt).toHaveBeenCalledWith(agent.pane, "chat message", undefined, expect.any(Function), composerHand(agent.pane), undefined);
       expect(sendText).not.toHaveBeenCalled();
       expect(sendKeys).not.toHaveBeenCalled();
     } finally {
@@ -761,7 +761,7 @@ describe("WebSocket submit", () => {
     try {
       socket.send({ type: "submit", id: 32, pane_id: hermes.pane, text: "PINEAPPLE", payload: "PINEAPPLE" });
       expect(await socket.result(32)).toMatchObject({ ok: true, pane_id: hermes.pane });
-      expect(prompt).toHaveBeenCalledWith(hermes.pane, "PINEAPPLE", undefined, expect.any(Function), composerHand(hermes.pane));
+      expect(prompt).toHaveBeenCalledWith(hermes.pane, "PINEAPPLE", undefined, expect.any(Function), composerHand(hermes.pane), undefined);
       expect(sendText).not.toHaveBeenCalled();
     } finally {
       sendText.mockRestore();
@@ -786,7 +786,7 @@ describe("WebSocket submit", () => {
       expect(prompt).not.toHaveBeenCalled();
       socket.send({ type: "submit", id: 91, pane_id: agent.pane, text: "chat message", payload: "chat message", send_anyway: true });
       expect(await socket.result(91)).toMatchObject({ ok: true, pane_id: agent.pane });
-      expect(prompt).toHaveBeenCalledWith(agent.pane, "chat message", undefined, expect.any(Function), composerHand(agent.pane));
+      expect(prompt).toHaveBeenCalledWith(agent.pane, "chat message", undefined, expect.any(Function), composerHand(agent.pane), undefined);
       expect(sendText).not.toHaveBeenCalled();
       expect(sendKeys).not.toHaveBeenCalled();
       socket.send({ type: "submit", id: 92, pane_id: agent.pane, text: "chat message", payload: "chat message", send_anyway: true });
@@ -1053,7 +1053,7 @@ describe("WebSocket submit", () => {
       socket.send({ type: "submit", id: 67, pane_id: agent.pane, text: "이 스킬 pr 올려줘", payload: "이 스킬 pr 올려줘", clear_draft: "ㅔ" });
       expect(await socket.result(67)).toMatchObject({ ok: true, pane_id: agent.pane });
       expect(sendKeys).toHaveBeenCalledWith(agent.pane, ["ctrl+k", "ctrl+u"], undefined, expect.any(Function), undefined, undefined, composerHand(agent.pane));
-      expect(prompt).toHaveBeenCalledWith(agent.pane, "이 스킬 pr 올려줘", undefined, expect.any(Function), composerHand(agent.pane));
+      expect(prompt).toHaveBeenCalledWith(agent.pane, "이 스킬 pr 올려줘", undefined, expect.any(Function), composerHand(agent.pane), undefined);
       expect(order).toEqual(["ctrl+k ctrl+u", "prompt"]);
       expect(sendText).not.toHaveBeenCalled();
     } finally {
@@ -1086,7 +1086,7 @@ describe("WebSocket submit", () => {
       expect(await socket.result(76)).toMatchObject({ ok: true });
       expect(sendKeys).toHaveBeenCalledTimes(1);
       expect(prompt).toHaveBeenCalledTimes(1);
-      expect(prompt).toHaveBeenCalledWith(agent.pane, "chat message", undefined, expect.any(Function), composerHand(agent.pane));
+      expect(prompt).toHaveBeenCalledWith(agent.pane, "chat message", undefined, expect.any(Function), composerHand(agent.pane), undefined);
     } finally {
       sendKeys.mockRestore();
       prompt.mockRestore();
@@ -1299,7 +1299,7 @@ describe("WebSocket submit", () => {
       expect(await socket.result(41)).toMatchObject({ ok: true });
       // each Esc asks the sender's right again right before herdr is written to
       expect(sendKeys.mock.calls).toEqual([[agent.pane, ["esc"], undefined, expect.any(Function), undefined, undefined, composerHand(agent.pane)], [agent.pane, ["esc"], undefined, expect.any(Function), undefined, undefined, composerHand(agent.pane)]]);
-      expect(prompt).toHaveBeenLastCalledWith(agent.pane, "second message", undefined, expect.any(Function), composerHand(agent.pane));
+      expect(prompt).toHaveBeenLastCalledWith(agent.pane, "second message", undefined, expect.any(Function), composerHand(agent.pane), undefined);
       expect(sendText).not.toHaveBeenCalled();
     } finally {
       sendKeys.mockRestore();
@@ -1375,7 +1375,7 @@ describe("WebSocket submit", () => {
       socket.send({ type: "submit", id: 48, pane_id: claude.pane, text: "second message", payload: "second message" });
       expect(await socket.result(48)).toMatchObject({ ok: true });
       expect(sendKeys.mock.calls).toEqual([[claude.pane, ["esc"], undefined, expect.any(Function), undefined, undefined, composerHand(claude.pane)], [claude.pane, ["esc"], undefined, expect.any(Function), undefined, undefined, composerHand(claude.pane)]]);
-      expect(prompt).toHaveBeenLastCalledWith(claude.pane, "second message", undefined, expect.any(Function), composerHand(claude.pane));
+      expect(prompt).toHaveBeenLastCalledWith(claude.pane, "second message", undefined, expect.any(Function), composerHand(claude.pane), undefined);
     } finally {
       sendKeys.mockRestore();
       prompt.mockRestore();
@@ -1563,7 +1563,7 @@ describe("WebSocket submit", () => {
     try {
       socket.send({ type: "submit", id: 30, pane_id: codex.pane, text: "follow up", payload: paste("follow up") });
       expect(await socket.result(30)).toMatchObject({ ok: true, pane_id: codex.pane });
-      expect(prompt).toHaveBeenCalledWith(codex.pane, "follow up", undefined, expect.any(Function), composerHand(codex.pane));
+      expect(prompt).toHaveBeenCalledWith(codex.pane, "follow up", undefined, expect.any(Function), composerHand(codex.pane), undefined);
       expect(read.mock.calls.map(([options]) => [options.paneId, options.source])).toEqual([[codex.pane, "visible"], [codex.pane, "detection"]]);
     } finally {
       prompt.mockRestore();

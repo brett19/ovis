@@ -137,8 +137,8 @@ it("keeps repeated omp model outcomes under the original command rather than its
   await submitter()(target.pane_id, "/model", "/model", now);
   now++;
   await submitter()(target.pane_id, "/model", "/model", now);
-  expect(deliver).toHaveBeenNthCalledWith(1, target.pane_id, "/switch", undefined, expect.any(Function), HANDED);
-  expect(deliver).toHaveBeenNthCalledWith(2, target.pane_id, "/switch", undefined, expect.any(Function), HANDED);
+  expect(deliver).toHaveBeenNthCalledWith(1, target.pane_id, "/switch", undefined, expect.any(Function), HANDED, undefined);
+  expect(deliver).toHaveBeenNthCalledWith(2, target.pane_id, "/switch", undefined, expect.any(Function), HANDED, undefined);
   const first = prepare.mock.results[0]?.value as ReturnType<typeof prepareCommandSend>;
   expect(first?.text).toBe("/model");
   expect(first?.transcriptClosedAt).toBeUndefined();
@@ -156,7 +156,7 @@ it("does not rewrite /model when the resolved pane agent is OmO", async () => {
   const deliver = spyOn(client, "agentPrompt").mockResolvedValue();
   try {
     await submitter()(target.pane_id, "/model", "/model", Date.now());
-    expect(deliver).toHaveBeenCalledWith(target.pane_id, "/model", undefined, expect.any(Function), HANDED);
+    expect(deliver).toHaveBeenCalledWith(target.pane_id, "/model", undefined, expect.any(Function), HANDED, undefined);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -300,7 +300,7 @@ it("answers an older app's bare /resume as terminal-required without typing it",
   expect(shown.outcomes?.[0]).not.toHaveProperty("path");
   // with a session named, it is not the picker: it goes to the agent
   await submitter()(frame.pane_id, "/resume fixture-session", "/resume fixture-session", Date.now());
-  expect(delivered).toHaveBeenCalledWith(target.pane_id, "/resume fixture-session", undefined, expect.any(Function), HANDED);
+  expect(delivered).toHaveBeenCalledWith(target.pane_id, "/resume fixture-session", undefined, expect.any(Function), HANDED, undefined);
 });
 
 /** The reads a composer send makes of a pane before it decides how its message goes, answered for `target`. */
