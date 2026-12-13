@@ -224,7 +224,7 @@ export async function freeHermesInput(paneId: string, identity?: PendingIdentity
   const scrollAfter = await paneScrollInfo(paneId);
   const live = (await paneRead({ paneId, source: "detection", format: "text" })).text;
   const current = viewportShowsLive(scrollBefore, scrollAfter, hermesInputScreen(colors), hermesInputScreen(before), hermesInputScreen(live));
-  if (hermesInputDraft(live, current ? colors : null)) {
+  if (!current || hermesInputDraft(live, colors)) {
     throw new InputDraftError(null, identity, null, HERMES_INPUT_DRAFT_MESSAGE);
   }
   return live;

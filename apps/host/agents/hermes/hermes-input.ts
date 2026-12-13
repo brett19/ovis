@@ -1,36 +1,56 @@
-import { ANSI_RE, findLastIndex, SOLID_RULE_RE } from "../../dialogs/shared.ts";
+import { HERMES_RULE_RE, HERMES_SPINNER_RULE_RE, HERMES_STATUS_BAR, hermesInputLine } from "../../dialogs/hermes.ts";
+import { ANSI_RE, findLastIndex } from "../../dialogs/shared.ts";
 
 const plainRow = (row: string): string => row.replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, "").replace(ANSI_RE, "");
 
-const BUSY_PROMPT = /^☤(?: |$)/;
-const WIDE_COLUMNS = 64;
+const IDLE_RULE = /^(?:─{8,}|─+ .+ ─)$/u;
+const IDLE_PROMPT = /^ *(?:[a-z0-9][a-z0-9_-]{0,63} )?❯(?: |$)/u;
 
-/** Hermes 0.23.6's classic CLI drops the ❯ and the lower rule below 64 columns while it works.
- * The status bar also has a ☤, above the upper rule. A ❯ typed after the compact prompt is a draft. */
+/** Hermes 0.23.6 draws its status above the classic composer and below the modern one.
+ * An image badge or a second input row moves the prompt away from its upper rule. */
 function hermesInputRow(screen: string) {
   const rows = screen.split(/\r?\n/);
-  const lines = rows.map(plainRow);
-  const bottom = findLastIndex(lines, (line) => line.trim() !== "");
-  const prompt = lines.findIndex((line, index) => index > 0 && BUSY_PROMPT.test(line) && SOLID_RULE_RE.test(lines[index - 1]!.trimEnd()));
-  if (prompt >= 0) {
-    const top = prompt - 1;
-    const plain = lines[prompt]!;
-    const rule = lines[top]!.trimEnd();
-    const wide = rule.length >= WIDE_COLUMNS && /^☤ ❯(?: |$)/.test(plain);
-    if (wide ? prompt !== bottom - 1 || lines[bottom]!.trimEnd() !== rule : prompt !== bottom) return null;
-    const after = wide ? 2 : 0;
-    return { row: rows[prompt]!, plain, after, working: true, top };
+  const lines = rows.map((row) => plainRow(row).trimEnd());
+  const prompt = hermesInputLine(lines);
+  const plain = lines[prompt] ?? "";
+  const working = plain.startsWith("☤ ");
+  if (!working && !IDLE_PROMPT.test(plain)) return null;
+
+  const status = findLastIndex(lines, (line) => line.startsWith(HERMES_STATUS_BAR));
+  const top = lines[prompt - 1] ?? "";
+  const bottom = lines[prompt + 1] ?? "";
+  const wide = HERMES_RULE_RE.test(bottom);
+  const modern = status === prompt + (wide ? 2 : 1);
+  if (modern) {
+    if (working !== HERMES_SPINNER_RULE_RE.test(top) || (!working && !IDLE_RULE.test(top))) return null;
+  } else if (status >= 0) {
+    if (status !== prompt - 2 || !HERMES_RULE_RE.test(top)) return null;
+  } else if (working || (wide && top !== bottom)) return null;
+
+  const width = Bun.stringWidth(top);
+  if (status >= 0 && wide !== (width >= 64)) return null;
+  if (wide && HERMES_RULE_RE.test(top) && bottom !== top) return null;
+  if (working && wide && !plain.startsWith("☤ ❯ ")) return null;
+  const after = working && !wide ? 0 : plain.indexOf("❯");
+  // A second rule and bare arrow can themselves be pasted text in an earlier input.
+  if (plain.slice(after + 1).trim() === "") {
+    if (working || (status < 0 && !wide)) return null;
+    for (let i = 0; i < prompt; i++) {
+      const line = lines[i]!;
+      if (i !== status && line.startsWith(HERMES_STATUS_BAR)) return null;
+      if (HERMES_SPINNER_RULE_RE.test(line)) return null;
+      if ((IDLE_PROMPT.test(line) || line.startsWith(" [📎")) && IDLE_RULE.test(lines[i - 1] ?? "")) return null;
+    }
   }
-  const index = findLastIndex(lines, (line) => line.includes("❯") || BUSY_PROMPT.test(line));
-  if (index < 0 || BUSY_PROMPT.test(lines[index]!)) return null;
-  return { row: rows[index]!, plain: lines[index]!, after: lines[index]!.indexOf("❯"), working: false, top: 0 };
+  // 0.21.5 can show a lone idle hint while attaching, with different amounts of history above it.
+  const frame = status < 0 ? "" : [prompt, modern, wide, width].join();
+  return { row: rows[prompt]!, plain, after, working, frame };
 }
 
-/** Compare the whole working input from its upper rule down, preserving the screen height.
- * Hermes redraws its spinner and status bar above that rule between the text and ANSI reads. */
+/** Compare the prompt and its position while the upper spinner and status counters redraw. */
 export function hermesInputScreen(screen: string): string {
   const input = hermesInputRow(screen);
-  return input?.working ? screen.split(/\r?\n/).fill("", 0, input.top).join("\n") : screen;
+  return input?.working ? input.frame + "\n" + input.plain : screen;
 }
 
 /**
@@ -44,7 +64,7 @@ export function hermesInputDraft(live: string, colors: string | null): boolean {
   const { plain, after, working } = input;
   if (plain.slice(after + 1).trim() === "") return false;
   const colored = colors === null ? null : hermesInputRow(colors);
-  if (colored === null || colored.after !== after || colored.plain.trimEnd() !== plain.trimEnd()) return true;
+  if (colored === null || colored.frame !== input.frame || colored.after !== after || colored.plain !== plain) return true;
   const shown = colored.row;
   let column = 0;
   let italic = false;
