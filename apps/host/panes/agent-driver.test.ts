@@ -7,6 +7,7 @@ import { agentDriver, transcriptReader } from "../agents/agent-driver.ts";
 import { APPROVAL_ADAPTERS } from "../approvals/adapters.ts";
 import * as codex from "../approvals/codex.ts";
 import * as herdr from "../herdr/client.ts";
+import { probeAgentModels } from "./agent-model-probe.ts";
 import { storedSessionOfLaunch } from "./session-resume.ts";
 import { commandDataRoute, sendCommandAsData, sendTextAsData } from "./command-data-send.ts";
 import { prepareCommandSend } from "./command-sends.ts";
@@ -123,4 +124,29 @@ it("exposes only implemented operations and keeps unsupported sends off native c
     expect(agentDriver(name).model).toBeUndefined();
     expect(await sendTextAsData({ ...pane, agent: name }, "hello", () => { throw new Error("unexpected write"); })).toBeNull();
   }
+});
+
+it("binds native prompts to the owning reader and keeps inactive pickers out of the command path", () => {
+  const screen = [
+    "Would you like to run the following command?", "echo first", "› 1. Yes, proceed",
+    "  2. No, cancel", "Press enter to confirm or esc to cancel",
+  ].join("\n");
+  const codexPrompt = agentDriver("codex").prompt;
+  const approval = codexPrompt.parse(screen, null, true, [], null, false);
+  expect(approval?.responder).toBe("codex-approval");
+  expect(approval && codexPrompt.live?.answer(pane.pane_id, approval, { pane_id: pane.pane_id, prompt_id: approval.id })).toBeNull();
+  expect(agentDriver("copilot").prompt.reads("idle")).toBe(false);
+  expect(agentDriver("copilot").prompt.reads("blocked")).toBe(true);
+  expect(agentDriver("kiro").prompt.owns?.("fallback-menu")).toBe(false);
+  expect(agentDriver("kiro").prompt.owns?.("kiro-approval")).toBe(true);
+});
+
+it.skipIf(process.platform === "win32")("locates only the installed agent's declared model probe", async () => {
+  const binaries: string[] = [];
+  const locate = async (name: string, binary: string) => { binaries.push(name, binary); return null; };
+  expect(await probeAgentModels("codex", locate)).toBe("not_installed");
+  expect(await probeAgentModels("prime-agent", locate)).toBe("not_installed");
+  expect(await probeAgentModels("opencode", locate)).toBeNull();
+  expect(await probeAgentModels("constructor", locate)).toBeNull();
+  expect(binaries).toEqual(["codex", "codex", "prime-agent", "prime-agent"]);
 });

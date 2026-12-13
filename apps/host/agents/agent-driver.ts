@@ -9,9 +9,10 @@ import type { ApprovalAdapter, ApprovalHub } from "../approvals/hub.ts";
 import { omoApprovals } from "../approvals/omo.ts";
 import { ompApprovals } from "../approvals/omp.ts";
 import { piApprovals } from "../approvals/pi.ts";
-import { parsePrompt } from "../dialogs/live.ts";
-import type { OmoAsk, ParsedPrompt } from "../dialogs/shared.ts";
+import { answerServed, questionClosed, withServedAsk } from "./codex/codex-question.ts";
+import { boundCopilotQuestion, dialogs, ownDialogs, recordedApproval, type PromptDriver } from "./agent-prompt.ts";
 import { AGENT_SOURCES, type AgentCommandSource, type CommandAgent } from "../skills/index.ts";
+import { cliProbe, codexProbe, type ModelProbe } from "./agent-model-probe.ts";
 import { codexModel, socketModel, type ModelHost } from "./agent-model.ts";
 import { pageReaders, streamReaders, type StreamReader } from "./agent-transcript.ts";
 import { parseClaudeSuggestion } from "./claude/claude-input.ts";
@@ -47,24 +48,6 @@ interface CommandDriver {
   send(context: OpenCodeCommandContext & { omoSocket(): Promise<string | null> }, route: CommandDataRoute): Promise<DataSent | null>;
 }
 
-interface PromptDriver {
-  parse(screen: string, ask: OmoAsk | null, trusted: boolean, open: OmoAsk[], sent: string | null, working: boolean): ParsedPrompt | null;
-  suggestion?: (ansi: string) => string | null;
-  owns?: (responder: string | undefined) => boolean;
-}
-
-function dialogs(agent: string, options: Omit<PromptDriver, "parse"> = {}): PromptDriver {
-  return {
-    ...options,
-    parse: (screen, ask, trusted, open, sent, working) => parsePrompt(agent, screen, ask, trusted, open, sent, working),
-  };
-}
-
-/** Only these agents' own responders prove the dialog belongs to them. */
-function ownDialogs(agent: string): PromptDriver {
-  return dialogs(agent, { owns: responder => responder?.startsWith(`${agent}-`) === true });
-}
-
 /** An absent operation leaves the pane on its normal terminal path. No driver owns the input lane or PTY. */
 export interface AgentDriver {
   readonly source: AgentCommandSource | undefined;
@@ -76,6 +59,7 @@ export interface AgentDriver {
   };
   readonly rewriteCommand?: (text: string) => string;
   readonly backslashContinuesLine?: true;
+  readonly models?: ModelProbe;
   readonly model?: (pane: HerdrPane, host: ModelHost) => ModelControl | null | Promise<ModelControl | null>;
   readonly terminalModelReason?: (canType: boolean) => string;
   readonly launch: ShellLaunch | NativeLaunch;
@@ -87,19 +71,20 @@ export interface AgentDriver {
 }
 
 type ShellKind = (typeof SHELL_AGENT_KINDS)[number];
-type DriverKind = CommandAgent | ShellKind | keyof typeof streamReaders | Exclude<keyof typeof pageReaders, "dsh">;
+type DriverKind = "prime-agent" | CommandAgent | ShellKind | keyof typeof streamReaders | Exclude<keyof typeof pageReaders, "dsh">;
 type Registration = Omit<AgentDriver, "source" | "readVersion" | "launch"> & { launch?: NativeLaunch | ShellLaunch };
 type Registry = {
   [K in DriverKind]: Registration
     & (K extends ShellKind ? { launch: ShellLaunch } : { launch?: NativeLaunch })
     & (K extends SessionHistoryAgent ? { resume: ReturnType<typeof sessionResume> } : { resume?: never })
-    & (K extends keyof typeof streamReaders ? { stream: StreamReader } : { stream?: never })
+    & (K extends keyof typeof streamReaders | "prime-agent" ? { stream: StreamReader } : { stream?: never })
     & (K extends keyof typeof pageReaders ? { page: (typeof pageReaders)[K] } : {});
 };
 
 const omoCommands = { route: omoCommand, send: sendOmoCommand };
 const drivers = {
   claude: {
+    models: cliProbe("claude"),
     approval: claudeApprovals, prompt: dialogs("claude", { suggestion: parseClaudeSuggestion }),
     stream: streamReaders.claude, resume: sessionResume("claude", "-r"),
     model: (_pane, host) => host.claude(), backslashContinuesLine: true, launch: { projectSettings: true, args: agentStartArgs },
@@ -108,32 +93,36 @@ const drivers = {
       : "Ovis types /model for Claude Code only on herdr-core: pick one in its terminal",
   },
   codex: {
-    model: codexModel, commands: codexCommands, text: { accepts: codexTakesAsData, send: sendCodexTextAsData },
-    prompt: dialogs("codex"), stream: streamReaders.codex, resume: sessionResume("codex"),
+    models: codexProbe, model: codexModel, commands: codexCommands, text: { accepts: codexTakesAsData, send: sendCodexTextAsData },
+    prompt: dialogs("codex", { live: { bind: withServedAsk, answer: answerServed, closed: questionClosed } }), stream: streamReaders.codex, resume: sessionResume("codex"),
     launch: { program(servers, paneId, args, version) {
       const program = servers.launch(paneId, args, version);
       return program == null ? undefined : { program, abandon: () => servers.abandon(paneId, program) };
     } },
   },
   pi: {
+    models: cliProbe("pi"),
     model: socketModel, backslashContinuesLine: true, commands: omoCommands, approval: piApprovals,
     prompt: dialogs("pi"), stream: streamReaders.pi, resume: sessionResume("pi"),
   },
   omo: {
+    models: cliProbe("omo"),
     model: socketModel, commands: omoCommands, approval: omoApprovals, launch: { shell: true, windows: true },
     prompt: dialogs("omo"), stream: streamReaders.omo, resume: sessionResume("omo", "--session"),
   },
   omp: {
+    models: cliProbe("omp"),
     approval: ompApprovals, prompt: dialogs("omp", { suggestion: parseOmpSuggestion }),
     stream: streamReaders.omp, resume: sessionResume("omp", "-r"),
     rewriteCommand: text => text.trim() === "/model" ? "/switch" : text,
     terminalModelReason: () => "omp lists its models only by refreshing its sign-in: pick one in its terminal with /model",
   },
   copilot: {
-    approval: copilotApprovals, prompt: dialogs("copilot"), stream: streamReaders.copilot,
+    approval: copilotApprovals, prompt: dialogs("copilot", { blockedOnly: true, question: boundCopilotQuestion }), stream: streamReaders.copilot,
     terminalModelReason: () => "Copilot lists its models only in a new session: pick one in its terminal with /model",
   },
   cmd: {
+    models: cliProbe("cmd"),
     approval: cmdApprovals, prompt: dialogs("cmd"), stream: streamReaders.cmd, resume: sessionResume("cmd"),
     launch: { shell: true, windows: false, mod(hub, paneId, executable, args, plain) {
       if (args?.[0] !== "--mod" || !args[1] || args.length !== (plain?.length ?? 0) + 2) return undefined;
@@ -144,17 +133,18 @@ const drivers = {
     launch: { shell: true, windows: true }, prompt: dialogs("gjc", { suggestion: parseGjcSuggestion }),
     stream: streamReaders.gjc, resume: sessionResume("gjc"),
   },
-  "dsh-tui": { launch: { shell: true, windows: false, start: startDshTui }, prompt: dialogs("dsh-tui"), page: pageReaders.dsh },
+  "dsh-tui": { launch: { shell: true, windows: false, start: startDshTui }, prompt: dialogs("dsh-tui", { blockedOnly: true }), page: pageReaders.dsh },
   opencode: {
     commands: { route: openCodeCommand, send: sendOpenCodeCommand }, prompt: dialogs("opencode"),
     page: pageReaders.opencode, resume: sessionResume("opencode"),
   },
-  devin: { prompt: ownDialogs("devin"), page: pageReaders.devin, resume: sessionResume("devin") },
-  hermes: { prompt: dialogs("hermes"), page: pageReaders.hermes, resume: sessionResume("hermes") },
-  grok: { stream: streamReaders.grok, resume: sessionResume("grok") },
-  agy: { prompt: ownDialogs("agy"), stream: streamReaders.agy, resume: sessionResume("agy") },
-  letta: { prompt: ownDialogs("letta"), stream: streamReaders.letta },
-  kiro: { prompt: ownDialogs("kiro"), page: pageReaders.kiro },
+  devin: { models: cliProbe("devin"), prompt: ownDialogs("devin"), page: pageReaders.devin, resume: sessionResume("devin") },
+  hermes: { prompt: dialogs("hermes", { approval: recordedApproval("hermes") }), page: pageReaders.hermes, resume: sessionResume("hermes") },
+  grok: { models: cliProbe("grok"), stream: streamReaders.grok, resume: sessionResume("grok") },
+  agy: { models: cliProbe("agy"), prompt: ownDialogs("agy", recordedApproval("agy")), stream: streamReaders.agy, resume: sessionResume("agy") },
+  letta: { models: cliProbe("letta"), prompt: ownDialogs("letta"), stream: streamReaders.letta },
+  kiro: { prompt: ownDialogs("kiro", recordedApproval("kiro")), page: pageReaders.kiro },
+  "prime-agent": { models: cliProbe("prime-agent"), stream: streamReaders.pi },
   kimi: { stream: streamReaders.kimi },
   muse: { stream: streamReaders.muse },
 } satisfies Registry;
