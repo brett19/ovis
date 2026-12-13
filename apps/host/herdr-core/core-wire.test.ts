@@ -2905,6 +2905,37 @@ describe("another machine of the core, as its own PC (#2497)", () => {
     expect(cores[0]!.calls.filter((call) => call.method === "doc.get").map((call) => call.params["on"])).toEqual(["lab-id", "lab-id"]);
   });
 
+  for (const [job, rows, app, started, truncated = false] of [
+    ["native Codex", "43 41 43 41 43 pts/2 codex", "codex", true],
+    ["Codex below npm before a status report", "43 41 43 41 43 pts/2 node\n44 43 43 41 43 pts/2 codex-x86_64-un", null, true],
+    ["another program with stale Codex status", "43 41 43 41 43 pts/2 vim", "codex", false],
+    ["Codex in the background", "43 41 43 41 43 pts/2 node\n44 43 44 41 43 pts/2 codex", "codex", false],
+    ["a different terminal", "43 41 43 41 43 pts/3 codex", "codex", false],
+    ["a different session", "43 41 43 51 43 pts/2 codex", "codex", false],
+    ["a conflicting status report", "43 41 43 41 43 pts/2 codex", "claude", false],
+    ["a cut-off process listing", "43 41 43 41 43 pts/2 codex", "codex", false, true],
+  ] as const) it(`checks the remote shell when hc omits the foreground (#6566): ${job}`, async () => {
+    const shell = terminal("lab/t1", { pid: 41, argv: ["/bin/bash"], foreground: { pid: 41, name: "bash" } });
+    const { socket, cores } = await setup([shell], {
+      "terminal.get": () => {
+        if (!cores[0]!.typed.length) return shell;
+        setSystemTime(new Date(Date.now() + 60_000));
+        return { ...shell, foreground: null, status: app && { app, state: "idle" } };
+      },
+      "machine.exec": () => {
+        const stdout = Buffer.from(` 41 1 41 41 43 pts/2 bash\n ${rows}\n`).toString("base64");
+        return { code: 0, timed_out: false, truncated, stdout, stderr: "" };
+      },
+    }, undefined, "lab", { platform: "darwin" });
+    cleanups.push(() => { setSystemTime(); });
+    const start = agentStart({ name: "codex-1", kind: "codex", paneId: "t1" }, socket);
+    if (started) {
+      expect(await start).toMatchObject({ type: "agent_started", pane_id: "t1" });
+      expect(cores[0]!.calls.filter((call) => call.method === "machine.exec").map((call) => call.params["on"])).toEqual(["lab-id"]);
+    } else await expect(start).rejects.toMatchObject({ code: "agent_start_failed" });
+    expect(cores[0]!.typed.map((write) => write.text).join("")).toBe("\u0015'codex'\r");
+  });
+
   it("nests a linked worktree's workspace under its repository by git run on that machine, not on this disk", async () => {
     const asked: string[][] = [];
     const answer = (stdout: string) => ({ code: 0, timed_out: false, stdout: Buffer.from(stdout).toString("base64"), stderr: "" });
