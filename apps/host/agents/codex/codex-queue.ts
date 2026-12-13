@@ -33,7 +33,7 @@ interface QueueSource {
   home: string | undefined;
 }
 
-export const queueSources = new WeakMap<ParsedPrompt, QueueSource & { key: string; latest: string }>();
+export const queueSources = new WeakMap<ParsedPrompt, QueueSource & { key: string; latest: string; count: number }>();
 
 /**
  * The collapsed queue shows only a count: the card takes its first question from the
@@ -56,6 +56,6 @@ export function codexQueuedPrompt(screen: string, unanswered: QueuedQuestion[], 
     responder: "codex-queued-question", menuLabels: first.options.length ? [...first.options, "Other"] : [],
     selectedIndex: 0, checkedOptionIndices: [], customMenuIndex: first.options.length, rejectWithEscapeIndex: null,
   }, { call: JSON.stringify([source?.thread, source?.path, first.key]) });
-  if (source) queueSources.set(queued, { ...source, key: first.key, latest: unanswered.at(-1)!.key });
+  if (source) queueSources.set(queued, { ...source, key: first.key, latest: unanswered.at(-1)!.key, count });
   return publicPrompt(queued);
 }

@@ -1311,9 +1311,11 @@ export async function codexTranscriptPath(paneId: string, cwd: string, home = de
   }
   const screen = paths.length ? await paneRead({ paneId, source: "recent", lines: 400, stripAnsi: true }) : null;
   const hidden = store?.lockHolderBirth !== undefined;
+  // The process environment identifies a store, not which of its threads is on screen.
+  const checkPeers = hidden || folderRollouts.size > 1 || crowded;
   const candidates = paths.flatMap((path) => {
     try {
-      const snapshot = hidden ? statSync(path) : undefined;
+      const snapshot = checkPeers ? statSync(path) : undefined;
       return [{ path, snapshot, text: codexHistoryTail(path, 1024 * 1024, home) }];
     } catch { return []; }
   });
@@ -1326,14 +1328,16 @@ export async function codexTranscriptPath(paneId: string, cwd: string, home = de
   // The launch folder can differ from the TUI's folder after a resume or codex -C.
   // A match there must survive comparison with the other loaded threads.
   const inferred = async (path: string, shown = screen, fromArgv = false): Promise<CodexTranscript | null> => {
-    if (hidden || fromArgv) {
+    if (checkPeers || fromArgv) {
       const threads = await loadedRollouts(home);
-      if (!shown || !threads || (hidden && !threads.get(path)?.offered)) return null;
+      if (!shown || !threads) return null;
+      const requireLoaded = hidden || [...threads.keys()].some(file => file !== path && folderRollouts.has(file));
+      if (requireLoaded && !threads.get(path)?.offered) return null;
       const outside = [...threads.keys()].some(file => fromArgv ? file !== path : !candidates.some(candidate => candidate.path === file));
-      if (outside) {
-        const weighed = hidden ? [] : paths.filter(file => file !== path);
+      if (outside && (requireLoaded || fromArgv)) {
+        const weighed = requireLoaded ? [] : paths.filter(file => file !== path);
         if (await loadedConversation(withoutIdleFooter(shown.text), weighed, home, threads) !== path) return null;
-      } else if (hidden && threads.size > 1) {
+      } else if (requireLoaded && threads.size > 1) {
         let running = false, left = HISTORY_BYTES;
         for (const [file, thread] of threads) {
           if (file === path || thread.exec) continue;
@@ -1348,7 +1352,7 @@ export async function codexTranscriptPath(paneId: string, cwd: string, home = de
         }
         if (running && !distinguishesActivePeers(withoutIdleFooter(shown.text), path, candidates, threads)) return null;
       }
-      if (!await stillAsWeighed(paneId, processes, shown.text, home, new Set(threads.keys()), hidden ? path : undefined)) return null;
+      if (!await stillAsWeighed(paneId, processes, shown.text, home, new Set(threads.keys()), requireLoaded ? path : undefined)) return null;
       if (hidden && first) {
         const now = await paneProcessStore(first, defaultCodexHome());
         if (!now || now.lockHolderBirth !== store.lockHolderBirth || now.home !== home) return null;
