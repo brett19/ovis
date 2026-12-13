@@ -4,7 +4,8 @@ import { directoryEntries } from "../../platform/directory-entries.ts";
 import { uptime } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { HerdrPane } from "../../../../packages/protocol/protocol.ts";
-import { paneProcessInfo } from "../../herdr/client.ts";
+import type { PaneProcessInfo } from "../../../../packages/protocol/runtime-api.ts";
+import { paneProcessInfo, snapshotProcessInfo } from "../../herdr/client.ts";
 import { recentProcessTable } from "../common/agent-processes.ts";
 import { processAlive, processStartedAt, processStartedAtAsync } from "../../platform/process-start.ts";
 import { descendantProcesses, type ProcessRow } from "../../platform/windows-processes.ts";
@@ -435,9 +436,9 @@ export function withOmoDescendants(info: ProcessInfo, rows: readonly ProcessRow[
   return omo.length === 0 ? info : { ...info, process_info: { ...info?.process_info, foreground_processes: [...foreground, ...omo] } };
 }
 
-export const processInfo = async (paneId: string): Promise<ProcessInfo> => {
+export const processInfo = async (paneId: string, known?: PaneProcessInfo): Promise<ProcessInfo> => {
   const [info, rows] = await Promise.all([
-    paneProcessInfo(paneId).then((process_info) => ({ process_info }), () => null),
+    known !== undefined ? Promise.resolve({ process_info: known }) : paneProcessInfo(paneId).then((process_info) => ({ process_info }), () => null),
     process.platform === "win32" ? recentProcessTable() : Promise.resolve([]),
   ]);
   return withOmoDescendants(info, rows, processAlive);
@@ -633,7 +634,7 @@ export async function omoTranscriptForPane(paneId: string, cwd: string, panes: H
 
 export async function omoPanes(panes: HerdrPane[], home = userHome()): Promise<Map<string, { path: string | null; startedAt: number | null }>> {
   const candidates = panes;
-  const infos = new Map(await Promise.all(candidates.map(async (pane) => [pane.pane_id, await processInfo(pane.pane_id)] as const)));
+  const infos = new Map(await Promise.all(candidates.map(async (pane) => [pane.pane_id, await processInfo(pane.pane_id, snapshotProcessInfo(pane))] as const)));
   const startOf = await processStarts(infos.values());
   const resolved = candidates.map((pane) => resolvePaneRuntime(pane, infos.get(pane.pane_id) ?? null, home, processEnviron, startOf));
   const found = new Map<string, { path: string | null; startedAt: number | null }>();
