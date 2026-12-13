@@ -151,7 +151,7 @@ NoAttachment == att' = FALSE /\ alive' = FALSE /\ ready' = FALSE /\ held' = FALS
 Init ==
   /\ att = FALSE /\ alive = FALSE /\ ready = FALSE /\ held = FALSE /\ members = {}
   /\ conn = [c \in Clients |-> "open"] /\ mode = [c \in Clients |-> "interact"]
-  \* workspace-routes.ts: a create request with a first message has come from a page (askFirstMessage), or none has.
+  \* AgentController.open: a create request with a first message has come from a page (first.ask), or none has.
   \* The pane is there from the start: what happens to it before the route learns which pane herdr made is kept
   \* (the request's `early`) and counted when the route names the pane (`at`), so askLeft and askFault are as if
   \* the pane had been known all along
@@ -504,7 +504,7 @@ Paste(ok) ==
   /\ Write(ok) /\ Wrote /\ UNCHANGED enters
 
 \* The agent's data channel is asked before anything is typed, once per send: Codex's
-\* app-server `turn/steer` (`writing`) or `turn/start` (sendCodexTextAsData `mayWrite`). It took nothing (no
+\* app-server `turn/steer` (`writing`) or `turn/start` (the Codex driver's `nativeText.send` guard). It took nothing (no
 \* connection, another thread loaded, a question waiting): the message is typed as before
 DataUnsent ==
   /\ Typing /\ lane.data = "untried"

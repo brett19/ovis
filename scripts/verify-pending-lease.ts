@@ -1,8 +1,7 @@
 /**
- * Targeted AST pin for `.claude/skills/verify-pending-lease`: hashes only the covered lease,
- * attachment, connection, transport-guard and first-message declarations/call sites across the 16
- * covered files (`computePendingLeasePins`), with comments stripped and control-flow guards recorded. Unrelated edits in shared
- * files (`server-core.ts`, `workspace-routes.ts`, `herdr/client.ts`, `composer.ts`, `socket.ts`,
+ * The pending lease model covers attachments, connection ownership, write guards and first messages.
+ * `computePendingLeasePins` hashes the corresponding declarations, callers and control flow. Unrelated edits in shared
+ * files (`server-core.ts`, `agent-controller.ts`, `workspace-routes.ts`, `herdr/client.ts`, `composer.ts`, `socket.ts`,
  * `pending.ts`, `pending-dispatch.ts`, `pending-frames.ts`) leave the pin unchanged, while an unverified pending-lease change fails
  * `scripts/verify-pending-lease.test.ts` in `check fast`.
  */
@@ -64,7 +63,7 @@ const PENDING_DELIVERY_CALLS: { pattern: RegExp; wholeDecls: ReadonlySet<string>
     // the queue going behind a turn Codex's own server tells the end of (SentAsTurn, DataBusy, TurnOver)
     "behindCodexTurn",
   ]),
-  pattern: /\b(?:pendingAuthorities|pendingLease|authorizePending|authorizeSocket|holdPending|holdPendingPane|holdRequested|closeConnection|askFirstMessage|queueFirstMessage|typists|paneSendText|paneSendKeys|sendText|sendKeys|promptAgent|typeWithSkills|freeClaudeBox|refusedFirstWrite|behindCodexTurn|createPendingTextDispatch|createPendingFrames|target\.send|pending\.(?:enqueue|next|claim|settle|discard|hold|holdItem|rehold|holdPane|move|close|awaitTurn|turnOver|waiting)|item\.lease|way\.(?:at|left)|arrived)\b/,
+  pattern: /\b(?:pendingAuthorities|pendingLease|authorizePending|authorizeSocket|holdPending|holdPendingPane|holdRequested|closeConnection|askFirstMessage|queueFirstMessage|typists|paneSendText|paneSendKeys|sendText|sendKeys|promptAgent|typeWithSkills|freeClaudeBox|refusedFirstWrite|behindCodexTurn|createPendingTextDispatch|createPendingFrames|target\.send|nativeText\.send|pending\.(?:enqueue|next|claim|settle|discard|hold|holdItem|rehold|holdPane|move|close|awaitTurn|turnOver|waiting)|item\.lease|way\.(?:at|left)|arrived)\b/,
 };
 
 export const CALLER_PATTERNS: ReadonlyArray<{ file: string; pattern: RegExp; wholeDecls?: ReadonlySet<string> }> = [
@@ -85,11 +84,16 @@ export const CALLER_PATTERNS: ReadonlyArray<{ file: string; pattern: RegExp; who
   },
   {
     file: "apps/host/core/server-core.ts",
-    pattern: /\b(?:createTerminalRegistry|createPendingDelivery|createConnections|createInputLane|holdPending|holdPendingPane|closeConnection|detachClaimed|dropClaims|authorizeSocket|mayType)\b/,
+    pattern: /\b(?:createTerminalRegistry|agents\.delivery|createPendingDelivery|createConnections|createInputLane|holdPending|holdPendingPane|closeConnection|detachClaimed|dropClaims|authorizeSocket|mayType)\b/,
+  },
+  {
+    file: "apps/host/core/agent-controller.ts",
+    pattern: /\b(?:createPendingDelivery|first\.(?:ask|queue)|asked\??\.(?:at|end))\b/,
+    wholeDecls: new Set(["open", "delivery"]),
   },
   {
     file: "apps/host/routes/workspace-routes.ts",
-    pattern: /\bfirstMessages\.(?:ask|queue)\b|\basked(?:\?\.)?\.(?:at|end)\b|\basked\?\.(?:at|end)\b/,
+    pattern: /\bagents\.open\b|\bfirstMessages\.(?:ask|queue)\b|\basked\??\.(?:at|end)\b/,
   },
 ];
 
@@ -294,7 +298,7 @@ export function extractLeaseCallerSlice(
   const hits: string[] = [];
   function visit(node: ts.Node): void {
     if (wholeDecls) {
-      if (ts.isFunctionDeclaration(node) && node.name && wholeDecls.has(node.name.text)) {
+      if ((ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node)) && node.name && ts.isIdentifier(node.name) && wholeDecls.has(node.name.text)) {
         hits.push(`decl-fn:${node.name.text}\n${printer.printNode(ts.EmitHint.Unspecified, node, sf)}`);
         return;
       }

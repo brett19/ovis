@@ -202,8 +202,23 @@ describe("verify-pending-lease enforcement", () => {
     const routes = read("apps/host/routes/workspace-routes.ts");
     expect(extractLeaseCallerSlice("apps/host/routes/workspace-routes.ts", `${routes}\nfunction extraGitRoute() { return "/api/workspace/git/log"; }\n`, routesCaller.pattern))
       .toBe(extractLeaseCallerSlice("apps/host/routes/workspace-routes.ts", routes, routesCaller.pattern));
-    expect(extractLeaseCallerSlice("apps/host/routes/workspace-routes.ts", routes.replace("asked?.end();", "void 0;"), routesCaller.pattern))
-      .not.toBe(extractLeaseCallerSlice("apps/host/routes/workspace-routes.ts", routes, routesCaller.pattern));
+    expect(extractLeaseCallerSlice(routesCaller.file, routes.replace("ask: askFirstMessage", "ask: wrongPage"), routesCaller.pattern))
+      .not.toBe(extractLeaseCallerSlice(routesCaller.file, routes, routesCaller.pattern));
+
+    const controller = CALLER_PATTERNS.find(entry => entry.file === "apps/host/core/agent-controller.ts")!;
+    const code = read(controller.file);
+    const slice = (text: string) => extractLeaseCallerSlice(controller.file, text, controller.pattern, controller.wholeDecls);
+    for (const [step, replacement] of [
+      ["first.ask(first.requester)", "first.ask(null)"],
+      ["asked?.at(paneId)", "void 0"],
+      ["asked?.end()", "void 0"],
+      ["first.queue", "other.queue"],
+      ["clientSnapshot: deliverySnapshot", "clientSnapshot: passiveSnapshot"],
+    ] as const) {
+      const changed = code.replace(step, replacement);
+      expect(changed).not.toBe(code);
+      expect(slice(changed)).not.toBe(slice(code));
+    }
   });
 
   it("covers every Next action in view.ts and every Break* constant in a broken-*.cfg", () => {
