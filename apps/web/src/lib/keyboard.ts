@@ -21,8 +21,11 @@ export function keyboardViewportReference(
   // Chrome resizes-content can shrink 100lvh along with the keyboard. With a
   // typing field (or a keyboard already up), a visual viewport filling the
   // shortened layout is not evidence that the unobstructed window resized.
+  // Fractional device pixel ratios (e.g. 2.625 on 420 dpi Android phones) can
+  // report visualViewport.height and 100lvh slightly (< 1 px) below integer
+  // window.innerHeight; treat only a real inset (>= 1 px) as a split-view resize.
   const resizedWindow = remembered && large < remembered.large && height <= large && large - height <= large * 0.2
-    && (!keyboardActive || height < layout);
+    && (!keyboardActive || height < layout - 1);
   return Math.max(large, resizedWindow ? 0 : remembered?.height ?? 0, layout);
 }
 

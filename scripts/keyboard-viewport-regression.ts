@@ -203,6 +203,13 @@ await withBunFixtureBrowser({
         await checkState(page, true, 477, 34);
         await geometry(page, 793, 852, 852);
         await checkState(page, false, 852, 34);
+        // Fractional-DPR Android WebView (e.g. 420 dpi, dpr 2.625): visualViewport.height and 100lvh are
+        // sub-pixel floats just below integer window.innerHeight (#3328, #3329)
+        const fractionalVisual = 1517 / 2.625;
+        await geometry(page, fractionalVisual, 578, fractionalVisual);
+        await checkState(page, true, 578, 34);
+        await geometry(page, 793, 852, 852);
+        await checkState(page, false, 852, 34);
         await geometry(page, 400, 852, 852, "resize", 2);
         await checkState(page, false, 852, 34);
         await geometry(page, 793, 852, 852);

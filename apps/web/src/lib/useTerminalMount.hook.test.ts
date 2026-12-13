@@ -86,7 +86,62 @@ describe("useTerminalMount pane geometry", () => {
 });
 
 describe("useTerminalMount follow-cursor typing re-engagement (#3329)", () => {
-  const { mountTerminal, flushRaf } = terminalMountHarness();
+  const { mountTerminal, flushRaf, triggerResize } = terminalMountHarness();
+
+  it("immediately keeps the bottom cursor row visible when the soft keyboard shrinks the host (#3329)", async () => {
+    const { host, box, term, ws, receivePty } = await mountTerminal({
+      fixed: false,
+      mirrorWrap: false,
+      coarse: true,
+      narrow: true,
+      cols: 48,
+      rows: 40,
+      hostBox: { clientWidth: 390, clientHeight: 648, scrollWidth: 390, scrollHeight: 648 },
+      screenOffsetLeft: 0,
+      screenOffsetTop: 8,
+    });
+
+    // Place the prompt on the bottom row (row 39 -> cursorBottom = 8 + 40 * 16 = 648).
+    await receivePty("\x1b[40;1H$ ");
+    expect(host.scrollTop).toBe(0);
+
+    // Open the soft keyboard and shrink host height without waiting for the 120 ms resize settle timer.
+    const resizesBefore = ws.sent.filter((frame) => frame.type === "resize").length;
+    document.documentElement.setAttribute("data-keyboard", "");
+    box.clientHeight = 360;
+    triggerResize(host);
+
+    // Cursor row [632, 648] must already be inside the visible [scrollTop, scrollTop + clientHeight] window.
+    expect(host.scrollTop).toBe(648 - 360);
+    expect(ws.sent.filter((frame) => frame.type === "resize").length).toBe(resizesBefore);
+
+    // Immediate typing while the keyboard is held continues keeping the cursor row visible.
+    term.input("h");
+    expect(host.scrollTop).toBe(648 - 360);
+  });
+
+  it("immediately keeps the cursor row visible on an adopted grid when the soft keyboard shrinks the host (#3329)", async () => {
+    const { host, box, receivePty } = await mountTerminal({
+      fixed: true,
+      mirrorWrap: false,
+      coarse: true,
+      narrow: true,
+      cols: 80,
+      rows: 40,
+      hostBox: { clientWidth: 390, clientHeight: 648, scrollWidth: 648, scrollHeight: 648 },
+      screenOffsetLeft: 0,
+      screenOffsetTop: 8,
+    });
+
+    await receivePty("\x1b[40;1H$ ");
+    expect(host.scrollTop).toBe(0);
+
+    document.documentElement.setAttribute("data-keyboard", "");
+    box.clientHeight = 360;
+    triggerResize(host);
+
+    expect(host.scrollTop).toBe(648 - 360);
+  });
 
   it("preserves manual horizontal scrollLeft during typing and IME composition while re-engaging vertical scrollTop (#1534)", async () => {
     const { host, term, receivePty } = await mountTerminal({ fixed: true, mirrorWrap: false, cols: 120, rows: 30 });

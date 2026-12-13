@@ -11,6 +11,16 @@ describe("keyboard viewport reference", () => {
     expect(keyboardHoldsGrid(reference - 477 > reference * 0.2, 390, 390)).toBe(true);
   });
 
+  test("Android fractional-DPR sub-pixel rounding below integer innerHeight still detects open keyboard (#3328, #3329)", () => {
+    // Measured on 420 dpi Android WebView (dpr 2.625): visualViewport.height and 100lvh are 1517/2.625 = 577.90478515625
+    // while window.innerHeight rounds up to 578. A sub-pixel gap (< 1px) is not a split-view inset.
+    const remembered = { large: 914.2857, height: 914.2857 };
+    const visual = 1517 / 2.625;
+    const reference = keyboardViewportReference(visual, visual, 578, remembered, true);
+    expect(reference).toBe(remembered.height);
+    expect(keyboardHoldsGrid(reference - visual > reference * 0.2, 412, 412)).toBe(true);
+  });
+
   test("iOS visual-only keyboard shrink retains the grid (control)", () => {
     const reference = keyboardViewportReference(472, 852, 852, { large: 852, height: 852 }, true);
     expect(reference).toBe(852);

@@ -689,6 +689,14 @@ export function useTerminalMount(deps: TerminalMountDeps): void {
       const observer = new ResizeObserver(() => {
         syncInputViewport();
         if (resizeTimer !== null) window.clearTimeout(resizeTimer);
+        if (keyboardUp()) {
+          if (adopted()) {
+            m.panned = false;
+            followCursor();
+          } else if (!chatViewRef.current && sizesPty() && keyboardHolds(false)) {
+            return;
+          }
+        }
         resizeTimer = setTerminalTimeout(() => {
           resizeTimer = null;
           // the grid belongs to the pty while observing, and to herdr when fixed: only the view moves

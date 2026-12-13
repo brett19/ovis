@@ -1043,17 +1043,20 @@ public class MainActivity extends BridgeActivity {
 
     /**
      * Keeps the page clear of navigation buttons (3-button navigation: the bottom bar, or the side bar
-     * of a phone in landscape). On a WebView that gives the page its safe areas itself (140 and
-     * later), Capacitor's SystemBars lets the page draw under the system bars and leaves the room to
-     * the page's CSS, and the client lets its message box and key bar sit partly into the bottom safe
-     * area, as an iPhone's home indicator allows: there the buttons cover them. The client's layout
-     * pads its sides for a side bar; the page is kept clear of one too, so that nothing on it has to.
-     * A gesture bar has no tappable inset, so the page stays under it. A docked
-     * keyboard covers a bottom bar, and SystemBars keeps the page above both. A floating keyboard
-     * takes no bottom inset, so on WebView 144 and later the bar is kept clear under it; before 144
-     * SystemBars passes the page no bottom inset while any keyboard shows, so nothing is padded then.
-     * On an older WebView SystemBars keeps the page out from under the bars itself, so the page gets
-     * no such insets and nothing changes.
+     * of a phone in landscape) and prevents double-counting the soft keyboard inset (#3328, #3329).
+     * On a WebView that gives the page its safe areas itself (140 and later), Capacitor's SystemBars
+     * lets the page draw under the system bars and leaves the room to the page's CSS, and the client
+     * lets its message box and key bar sit partly into the bottom safe area, as an iPhone's home
+     * indicator allows: there the buttons cover them. The client's layout pads its sides for a side
+     * bar; the page is kept clear of one too, so that nothing on it has to. A gesture bar has no
+     * tappable inset, so the page stays under it. A docked keyboard covers a bottom bar, and
+     * SystemBars already pads DecorView's bottom by the keyboard height while forwarding the
+     * unconsumed IME inset to children: subtracting DecorView's bottom padding from the IME inset
+     * before it reaches WebView stops Chromium from shrinking visualViewport a second time by the
+     * keyboard height. A floating keyboard takes no bottom inset, so on WebView 144 and later the bar
+     * is kept clear under it; before 144 SystemBars passes the page no bottom inset while any
+     * keyboard shows, so nothing is padded then. On an older WebView SystemBars keeps the page out
+     * from under the bars itself, so the page gets no such insets and nothing changes.
      */
     private void keepClearOfNavigationButtons() {
         View page = (View) bridge.getWebView().getParent();
@@ -1061,16 +1064,29 @@ public class MainActivity extends BridgeActivity {
         ViewCompat.setOnApplyWindowInsetsListener(page, (view, insets) -> {
             Insets under = insets.getInsets(bars);
             Insets buttons = insets.getInsets(WindowInsetsCompat.Type.tappableElement());
-            boolean keyboard = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom > 0;
-            Insets clear = Insets.of(
-                Math.min(buttons.left, under.left),
-                0,
-                Math.min(buttons.right, under.right),
-                keyboard ? 0 : Math.min(buttons.bottom, under.bottom)
+            Insets ime = insets.getInsets(WindowInsetsCompat.Type.ime());
+            int decorBottom = getWindow().getDecorView().getPaddingBottom();
+            PageInsets result = PageInsets.compute(
+                under.left,
+                under.right,
+                under.bottom,
+                buttons.left,
+                buttons.right,
+                buttons.bottom,
+                ime.bottom,
+                decorBottom
             );
-            view.setPadding(clear.left, 0, clear.right, clear.bottom);
-            if (clear.equals(Insets.NONE)) return insets;
-            return new WindowInsetsCompat.Builder(insets).setInsets(bars, Insets.subtract(under, clear)).build();
+            view.setPadding(result.clearLeft, 0, result.clearRight, result.clearBottom);
+            if (!result.changesInsets()) return insets;
+            WindowInsetsCompat.Builder out = new WindowInsetsCompat.Builder(insets);
+            if (result.clearsBars()) {
+                out.setInsets(bars, Insets.subtract(under, Insets.of(result.clearLeft, 0, result.clearRight, result.clearBottom)));
+            }
+            if (result.stripIme) {
+                out.setInsets(WindowInsetsCompat.Type.ime(), Insets.of(ime.left, ime.top, ime.right, result.remainingImeBottom));
+                if (result.remainingImeBottom == 0) out.setVisible(WindowInsetsCompat.Type.ime(), false);
+            }
+            return out.build();
         });
     }
 
