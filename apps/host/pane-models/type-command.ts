@@ -46,7 +46,7 @@ function serializePane<T>(pane: string, task: () => Promise<T>): Promise<T> {
   return next;
 }
 
-async function getTerminal(pane: string): Promise<Terminal | null> {
+export async function getTerminal(pane: string): Promise<Terminal | null> {
   return await coreConnection().call("terminal.get", { terminal: pane }).catch((error: unknown) => {
     if (error instanceof HcError && error.kind === "not_found") return null;
     throw error;
@@ -59,7 +59,7 @@ async function getTerminal(pane: string): Promise<Terminal | null> {
  * refusal explaining why nothing was typed. The line is recorded in the input ledger as `writer`'s, held while hc may
  * still hold it (it waits for an idle agent).
  */
-export function typeTerminalCommand(pane: string, harness: string, text: string, runs: () => Promise<boolean>, writer: Writer = ovisWriter("composer")): Promise<CommandRefusal | null> {
+export function typeTerminalCommand(pane: string, harness: string, text: string, runs: (terminal: Terminal | null) => Promise<boolean>, writer: Writer = ovisWriter("composer")): Promise<CommandRefusal | null> {
   if (activeDeps === null) {
     return Promise.resolve(refusal("unavailable", "Safe terminal command typing is not running on this PC."));
   }
@@ -79,7 +79,7 @@ export function typeTerminalCommand(pane: string, harness: string, text: string,
       return await admitted(pane, writer, async (): Promise<CommandRefusal | undefined> => {
         const t = await getTerminal(pane);
         const program = t?.foreground?.pid;
-        if (!await runs() || await deps.inputEmpty(pane, harness) !== true) {
+        if (!await runs(t) || await deps.inputEmpty(pane, harness) !== true) {
           return refusal("busy", "The agent is not at its own prompt.");
         }
         if (!t || t.finished_ms != null) {
@@ -104,8 +104,8 @@ export function typeTerminalCommand(pane: string, harness: string, text: string,
           return refusal("unavailable", "The agent's input box could not be read.");
         }
         // the checks above take time: the same program, still at its prompt, right before the line
-        const now = await getTerminal(pane);
-        if (!now || now.finished_ms != null || program === undefined || now.foreground?.pid !== program) {
+        const now = await runs(t) ? await getTerminal(pane) : null;
+        if (!now || now.finished_ms != null || now.created_ms !== t.created_ms || program === undefined || now.foreground?.pid !== program) {
           return refusal("unsupported", "The agent no longer runs in this pane.");
         }
         if (now.status?.state !== "idle" && now.status?.state !== "done") {

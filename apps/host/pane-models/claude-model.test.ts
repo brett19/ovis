@@ -188,4 +188,7 @@ it("asks Claude for its list once a while, and again sooner after it gave none",
   expect(asks).toBe(2);
   expect(await claudeModelList(at + 42 * 60_000, ask)).toBe(LISTED);
   expect(asks).toBe(3);
+  answer.now = null;
+  expect(await claudeModelList(at, ask)).toBeNull();
+  expect(asks).toBe(4);
 });

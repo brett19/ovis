@@ -1391,9 +1391,31 @@ describe("Ovis on the pane's Codex server", () => {
       efforts: [{ id: "low", label: "low" }, { id: "medium", label: "medium", default: true }, { id: "high", label: "high" }, { id: "xhigh", label: "xhigh" }],
       current: { model: "gpt-5.5", effort: "high" },
     });
-    // asked once per connection
+    // ordinary reads share the connection's list
     await servedConnection("w1:p1")!.modelState();
     expect(codex.received.filter((message) => message["method"] === "model/list")).toHaveLength(1);
+  });
+
+  it("refreshes a cached Codex catalog before a pane pick can reach thread/settings/update", async () => {
+    const { codex } = launched("0.171.0", ["t1"]);
+    await running(codex);
+    idle(codex);
+    await read(codex);
+    const pane = spyOn(herdr, "paneGet").mockResolvedValue({ pane_id: "w1:p1", terminal_id: "term-1", agent: "codex", agent_status: "idle" } as HerdrPane);
+    try {
+      const control = (await paneControl("w1:p1", (_id, run) => run()))!;
+      const choices = control.read();
+      const first = await request(codex, "model/list");
+      codex.send({ id: first["id"], result: MODELS });
+      expect((await choices)?.models.map(model => model.id)).toContain("gpt-5.5");
+      const changing = control.change({ model: "gpt-5.5" });
+      const again = await codex.next(message => message["method"] === "model/list" && message["id"] !== first["id"]);
+      codex.send({ id: again["id"], result: { ...MODELS, data: MODELS.data.slice(0, 1) } });
+      const refusal = await changing.catch((error: unknown) => error);
+      expect(refusal).toMatchObject({ message: "That choice is not one the agent offers now." });
+      expect(codex.received.filter(message => message["method"] === "thread/settings/update")).toEqual([]);
+      expect((await control.read())?.models.map(model => model.id)).toEqual(["gpt-6.2-sol"]);
+    } finally { pane.mockRestore(); }
   });
 
   it("sets a model for the thread's next turns as /model does, and answers with the settings Codex reads back", async () => {
