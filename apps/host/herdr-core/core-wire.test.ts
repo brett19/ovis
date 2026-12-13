@@ -25,6 +25,8 @@ import { inputLedger, ovisWriter, typingOf, inputController } from "../terminal/
 import { typingLeases } from "../terminal/typing-lease.ts";
 import type { LeaseServerFrame } from "../../../packages/protocol/typing-lease.ts";
 import { testGitEnv } from "../../../scripts/test-git.ts";
+import { connectionData, type Client } from "../core/connections.ts";
+import { createPendingDelivery, FIRST_MESSAGE_OWNER } from "../core/pending.ts";
 
 type Handler = (params: Record<string, unknown>) => unknown;
 
@@ -2955,6 +2957,59 @@ describe("another machine of the core, as its own PC (#2497)", () => {
     expect(cores[0]!.typed.map((write) => write.text).join("")).toBe("\u0015'codex'\r");
   });
 
+  it("holds the first message when Codex exits and hc still reports idle without a foreground (#6566)", async () => {
+    const stale = { ...remoteShell, foreground: null, status: { app: "codex", state: "idle" } };
+    let exited = false;
+    const { socket, cores } = await setup([remoteShell], {
+      "terminal.get": () => cores[0]!.typed.length ? stale : remoteShell,
+      "terminal.list": () => ({ terminals: [stale], hidden_finished: 0 }),
+      "terminal.read": () => ({ text: "bash-5.2$ ", complete: true }),
+      "machine.exec": ({ argv }) => {
+        if (!Array.isArray(argv)) throw new Error("expected a program");
+        if (argv[0] === "/usr/bin/ps") return ran(exited ? "41 1 41 41 41 pts/2 bash\n" : listing(nativeJob));
+        if (argv[0] !== "/usr/bin/head" || exited) return { ...ran(""), code: 1 };
+        exited = true;
+        return ran("/opt/bin/codex\0");
+      },
+    }, undefined, "lab", { platform: "linux" });
+    const previous = process.env["HERDR_SOCKET"];
+    process.env["HERDR_SOCKET"] = socket;
+    cleanups.push(() => { if (previous === undefined) delete process.env["HERDR_SOCKET"]; else process.env["HERDR_SOCKET"] = previous; });
+    const page: Client = { data: connectionData({ deviceId: undefined, readOnly: false }), readyState: 1, getBufferedAmount: () => 0, send: () => 1, close() {} };
+    let tail: Promise<unknown> = Promise.resolve();
+    const serialize = <T,>(_pane: string, task: () => T | Promise<T>) => {
+      const next = tail.then(task);
+      tail = next;
+      return next;
+    };
+    const delivery = createPendingDelivery({
+      options: {}, clients: new Set([page]), attachments: new Map(), serialize, lastTyped: new Map(),
+      sight: () => ({ origin: null, pty: null, claim: null, write: () => { throw new Error("unexpected direct write"); },
+        facts: () => ({ attached: true, origin: true, sameAttachment: true, samePty: true, sameClaim: true, claimed: true, member: true,
+          ready: true, held: false, currentHeld: false, mirror: false, cols: 100 }) }),
+      submitText: async () => { throw new Error("unexpected immediate submit"); }, authorizeSocket: () => {},
+      clientSnapshot: () => sessionSnapshot(socket), omo: { sessionOf: () => null },
+      SUBMIT_DEADLINE_MS: 45_000, SUBMIT_DELAY_MS: 0, TYPED_SETTLE_MS: 0,
+    });
+    const ask = delivery.askFirstMessage(page.data.connectionId);
+    ask.at("t1");
+    expect(await agentStart({ name: "codex-1", kind: "codex", paneId: "t1" }, socket)).toMatchObject({ type: "agent_started" });
+    expect(exited).toBe(true);
+    const first = await delivery.queueFirstMessage("t1", "first words", "codex", ask);
+    await serialize("t1", () => {});
+    page.data.attached.set("t1", { keepSize: false });
+    delivery.pending.status("t1", "idle");
+    delivery.drainPending("t1");
+    await serialize("t1", () => {});
+    expect(cores[0]!.typed.map((write) => write.text).join("")).toBe("\u0015'codex'\r");
+    expect(cores[0]!.automatic).toEqual([]);
+    expect(cores[0]!.calls.filter(({ method }) => method === "terminal.keys")).toEqual([]);
+    expect(first).toMatchObject({ state: "held", error: { code: "first_message_unverified" } });
+    expect(delivery.pending.list(FIRST_MESSAGE_OWNER, "t1")).toMatchObject([{ id: first.id, text: "first words", state: "held" }]);
+    await delivery.pendingFrames["pending-action"](page, { type: "pending-action", id: 1, pane_id: "t1", pending_id: first.id, action: "discard", withdrawal_only: true });
+    expect(delivery.pending.outcome(FIRST_MESSAGE_OWNER, "t1", first.id)).toBe("discarded");
+  });
+
   it("stops waiting for remote Codex at the start deadline without dropping hc (#6566)", async () => {
     const arrived = Promise.withResolvers<void>();
     const reply = Promise.withResolvers<unknown>();
@@ -3085,7 +3140,7 @@ describe("another machine of the core, as its own PC (#2497)", () => {
 
   it("tells no process of that machine, and opens no checkout here", async () => {
     const { socket, cores } = await setup(listed(), {}, undefined, "lab");
-    expect(await paneProcessInfo("t1", socket)).toEqual({ pane_id: "t1", shell_pid: null, foreground_process_group_id: null, foreground_processes: [] });
+    expect(await paneProcessInfo("t1", socket)).toEqual({ pane_id: "t1", other_machine: true, shell_pid: null, foreground_process_group_id: null, foreground_processes: [] });
     expect(cores).toEqual([]);
     expect((await ping(socket)).layout?.worktrees).toBe(false);
     expect(cores[0]!.calls.filter((call) => call.method === "terminal.get")).toEqual([]);
