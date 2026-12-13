@@ -1,0 +1,262 @@
+[
+ {
+  "tag": "beforepitui-dom-d30-x2-k-tuipitui",
+  "syllable": "한",
+  "box": {
+   "x": 325,
+   "y": 118,
+   "w": 18.61111111111111,
+   "h": 17
+  },
+  "commitSeam": {
+   "mean": 154.24,
+   "px40": 254
+  },
+  "worstAfterCommit": {
+   "mean": 5.84,
+   "px40": 2,
+   "at": 1
+  },
+  "heldVsFinal": {
+   "mean": 5.81,
+   "px40": 2
+  },
+  "inkHeld": 12884,
+  "inkFinal": 13441,
+  "frames": 27
+ },
+ {
+  "tag": "beforepitui-dom-d30-x2-k-tuipitui",
+  "syllable": "글",
+  "box": {
+   "x": 340.609375,
+   "y": 118,
+   "w": 18.61111111111111,
+   "h": 17
+  },
+  "commitSeam": {
+   "mean": 174.79,
+   "px40": 262
+  },
+  "worstAfterCommit": {
+   "mean": 4.32,
+   "px40": 0,
+   "at": 1
+  },
+  "heldVsFinal": {
+   "mean": 4.33,
+   "px40": 0
+  },
+  "inkHeld": 14112,
+  "inkFinal": 14299,
+  "frames": 20
+ },
+ {
+  "tag": "beforepitui-dom-d30-x2-k-tuipitui",
+  "syllable": "테",
+  "box": {
+   "x": 364.015625,
+   "y": 118,
+   "w": 18.61111111111111,
+   "h": 17
+  },
+  "commitSeam": {
+   "mean": 152.99,
+   "px40": 247
+  },
+  "worstAfterCommit": {
+   "mean": 6.32,
+   "px40": 2,
+   "at": 2
+  },
+  "heldVsFinal": {
+   "mean": 6.31,
+   "px40": 2
+  },
+  "inkHeld": 13010,
+  "inkFinal": 13533,
+  "frames": 15
+ },
+ {
+  "tag": "beforepitui-dom-d30-x2-k-tuipitui",
+  "syllable": "스",
+  "box": {
+   "x": 379.625,
+   "y": 118,
+   "w": 18.61111111111111,
+   "h": 17
+  },
+  "commitSeam": {
+   "mean": 180.91,
+   "px40": 267
+  },
+  "worstAfterCommit": {
+   "mean": 6.32,
+   "px40": 15,
+   "at": 2
+  },
+  "heldVsFinal": {
+   "mean": 3.96,
+   "px40": 0
+  },
+  "inkHeld": 9212,
+  "inkFinal": 9367,
+  "frames": 8
+ },
+ {
+  "tag": "beforepitui-dom-d30-x2-k-tuipitui",
+  "syllable": "트",
+  "box": {
+   "x": 395.25,
+   "y": 118,
+   "w": 18.61111111111111,
+   "h": 17
+  },
+  "commitSeam": {
+   "mean": 197.75,
+   "px40": 287
+  },
+  "worstAfterCommit": {
+   "mean": 9.6,
+   "px40": 24,
+   "at": 1
+  },
+  "heldVsFinal": {
+   "mean": 9.6,
+   "px40": 24
+  },
+  "inkHeld": 11021,
+  "inkFinal": 11177,
+  "frames": 2
+ },
+ {
+  "tag": "beforepitui-webgl2-d30-x2-k-tuipitui",
+  "syllable": "한",
+  "box": {
+   "x": 325,
+   "y": 118,
+   "w": 18.61111111111111,
+   "h": 17
+  },
+  "commitSeam": {
+   "mean": 154.23,
+   "px40": 254
+  },
+  "worstAfterCommit": {
+   "mean": 26.73,
+   "px40": 79,
+   "at": 2
+  },
+  "heldVsFinal": {
+   "mean": 23.65,
+   "px40": 61
+  },
+  "inkHeld": 12884,
+  "inkFinal": 13551,
+  "frames": 23
+ },
+ {
+  "tag": "beforepitui-webgl2-d30-x2-k-tuipitui",
+  "syllable": "글",
+  "box": {
+   "x": 340.609375,
+   "y": 118,
+   "w": 18.61111111111111,
+   "h": 17
+  },
+  "commitSeam": {
+   "mean": 174.99,
+   "px40": 262
+  },
+  "worstAfterCommit": {
+   "mean": 39.54,
+   "px40": 135,
+   "at": 1
+  },
+  "heldVsFinal": {
+   "mean": 39.54,
+   "px40": 135
+  },
+  "inkHeld": 15908,
+  "inkFinal": 13926,
+  "frames": 17
+ },
+ {
+  "tag": "beforepitui-webgl2-d30-x2-k-tuipitui",
+  "syllable": "테",
+  "box": {
+   "x": 364.015625,
+   "y": 118,
+   "w": 18.61111111111111,
+   "h": 17
+  },
+  "commitSeam": {
+   "mean": 153.04,
+   "px40": 246
+  },
+  "worstAfterCommit": {
+   "mean": 20.6,
+   "px40": 62,
+   "at": 2
+  },
+  "heldVsFinal": {
+   "mean": 17.32,
+   "px40": 48
+  },
+  "inkHeld": 13007,
+  "inkFinal": 14899,
+  "frames": 12
+ },
+ {
+  "tag": "beforepitui-webgl2-d30-x2-k-tuipitui",
+  "syllable": "스",
+  "box": {
+   "x": 379.625,
+   "y": 118,
+   "w": 18.61111111111111,
+   "h": 17
+  },
+  "commitSeam": {
+   "mean": 180.9,
+   "px40": 267
+  },
+  "worstAfterCommit": {
+   "mean": 24.61,
+   "px40": 94,
+   "at": 2
+  },
+  "heldVsFinal": {
+   "mean": 22.5,
+   "px40": 80
+  },
+  "inkHeld": 11378,
+  "inkFinal": 9426,
+  "frames": 8
+ },
+ {
+  "tag": "beforepitui-webgl2-d30-x2-k-tuipitui",
+  "syllable": "트",
+  "box": {
+   "x": 395.25,
+   "y": 118,
+   "w": 18.61111111111111,
+   "h": 17
+  },
+  "commitSeam": {
+   "mean": 197.77,
+   "px40": 288
+  },
+  "worstAfterCommit": {
+   "mean": 29.28,
+   "px40": 81,
+   "at": 1
+  },
+  "heldVsFinal": {
+   "mean": 29.28,
+   "px40": 81
+  },
+  "inkHeld": 11037,
+  "inkFinal": 10836,
+  "frames": 3
+ }
+]

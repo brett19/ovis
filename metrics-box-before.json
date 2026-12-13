@@ -1,0 +1,262 @@
+[
+ {
+  "tag": "before-dom-d30-x2-k",
+  "syllable": "한",
+  "box": {
+   "x": 403.046875,
+   "y": 50,
+   "w": 18.61111111111111,
+   "h": 17
+  },
+  "commitSeam": {
+   "mean": 156.34,
+   "px40": 252
+  },
+  "worstAfterCommit": {
+   "mean": 6.29,
+   "px40": 2,
+   "at": 2
+  },
+  "heldVsFinal": {
+   "mean": 6.23,
+   "px40": 2
+  },
+  "inkHeld": 12926,
+  "inkFinal": 13455,
+  "frames": 30
+ },
+ {
+  "tag": "before-dom-d30-x2-k",
+  "syllable": "글",
+  "box": {
+   "x": 418.65625,
+   "y": 50,
+   "w": 18.61111111111111,
+   "h": 17
+  },
+  "commitSeam": {
+   "mean": 175.92,
+   "px40": 264
+  },
+  "worstAfterCommit": {
+   "mean": 5.5,
+   "px40": 0,
+   "at": 1
+  },
+  "heldVsFinal": {
+   "mean": 4.42,
+   "px40": 0
+  },
+  "inkHeld": 14089,
+  "inkFinal": 14292,
+  "frames": 21
+ },
+ {
+  "tag": "before-dom-d30-x2-k",
+  "syllable": "테",
+  "box": {
+   "x": 442.078125,
+   "y": 50,
+   "w": 18.61111111111111,
+   "h": 17
+  },
+  "commitSeam": {
+   "mean": 156.64,
+   "px40": 256
+  },
+  "worstAfterCommit": {
+   "mean": 7.64,
+   "px40": 5,
+   "at": 2
+  },
+  "heldVsFinal": {
+   "mean": 7.8,
+   "px40": 5
+  },
+  "inkHeld": 13005,
+  "inkFinal": 13514,
+  "frames": 14
+ },
+ {
+  "tag": "before-dom-d30-x2-k",
+  "syllable": "스",
+  "box": {
+   "x": 457.6875,
+   "y": 50,
+   "w": 18.61111111111111,
+   "h": 17
+  },
+  "commitSeam": {
+   "mean": 181.6,
+   "px40": 264
+  },
+  "worstAfterCommit": {
+   "mean": 6.5,
+   "px40": 17,
+   "at": 1
+  },
+  "heldVsFinal": {
+   "mean": 3.33,
+   "px40": 0
+  },
+  "inkHeld": 9088,
+  "inkFinal": 9243,
+  "frames": 7
+ },
+ {
+  "tag": "before-dom-d30-x2-k",
+  "syllable": "트",
+  "box": {
+   "x": 473.296875,
+   "y": 50,
+   "w": 18.61111111111111,
+   "h": 17
+  },
+  "commitSeam": {
+   "mean": 197.34,
+   "px40": 287
+  },
+  "worstAfterCommit": {
+   "mean": 9.71,
+   "px40": 25,
+   "at": 1
+  },
+  "heldVsFinal": {
+   "mean": 9.71,
+   "px40": 25
+  },
+  "inkHeld": 10959,
+  "inkFinal": 11190,
+  "frames": 2
+ },
+ {
+  "tag": "before-webgl2-d30-x2-k",
+  "syllable": "한",
+  "box": {
+   "x": 403.046875,
+   "y": 50,
+   "w": 18.61111111111111,
+   "h": 17
+  },
+  "commitSeam": {
+   "mean": 156.34,
+   "px40": 252
+  },
+  "worstAfterCommit": {
+   "mean": 24.4,
+   "px40": 64,
+   "at": 2
+  },
+  "heldVsFinal": {
+   "mean": 24.26,
+   "px40": 64
+  },
+  "inkHeld": 12926,
+  "inkFinal": 13551,
+  "frames": 24
+ },
+ {
+  "tag": "before-webgl2-d30-x2-k",
+  "syllable": "글",
+  "box": {
+   "x": 418.65625,
+   "y": 50,
+   "w": 18.61111111111111,
+   "h": 17
+  },
+  "commitSeam": {
+   "mean": 175.86,
+   "px40": 264
+  },
+  "worstAfterCommit": {
+   "mean": 34.52,
+   "px40": 98,
+   "at": 1
+  },
+  "heldVsFinal": {
+   "mean": 33.28,
+   "px40": 98
+  },
+  "inkHeld": 14218,
+  "inkFinal": 14776,
+  "frames": 17
+ },
+ {
+  "tag": "before-webgl2-d30-x2-k",
+  "syllable": "테",
+  "box": {
+   "x": 442.078125,
+   "y": 50,
+   "w": 18.61111111111111,
+   "h": 17
+  },
+  "commitSeam": {
+   "mean": 156.58,
+   "px40": 256
+  },
+  "worstAfterCommit": {
+   "mean": 18.64,
+   "px40": 43,
+   "at": 2
+  },
+  "heldVsFinal": {
+   "mean": 18.62,
+   "px40": 45
+  },
+  "inkHeld": 13033,
+  "inkFinal": 14891,
+  "frames": 11
+ },
+ {
+  "tag": "before-webgl2-d30-x2-k",
+  "syllable": "스",
+  "box": {
+   "x": 457.6875,
+   "y": 50,
+   "w": 18.61111111111111,
+   "h": 17
+  },
+  "commitSeam": {
+   "mean": 181.52,
+   "px40": 264
+  },
+  "worstAfterCommit": {
+   "mean": 19.47,
+   "px40": 64,
+   "at": 2
+  },
+  "heldVsFinal": {
+   "mean": 16.25,
+   "px40": 45
+  },
+  "inkHeld": 9321,
+  "inkFinal": 9232,
+  "frames": 7
+ },
+ {
+  "tag": "before-webgl2-d30-x2-k",
+  "syllable": "트",
+  "box": {
+   "x": 473.296875,
+   "y": 50,
+   "w": 18.61111111111111,
+   "h": 17
+  },
+  "commitSeam": {
+   "mean": 197.28,
+   "px40": 286
+  },
+  "worstAfterCommit": {
+   "mean": 29.1,
+   "px40": 81,
+   "at": 1
+  },
+  "heldVsFinal": {
+   "mean": 29.1,
+   "px40": 81
+  },
+  "inkHeld": 10963,
+  "inkFinal": 10876,
+  "frames": 2
+ }
+]

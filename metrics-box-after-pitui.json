@@ -1,0 +1,272 @@
+[
+ {
+  "tag": "after2pitui-dom-d30-x2-k-tuipitui",
+  "syllable": "한",
+  "box": {
+   "x": 325,
+   "y": 118,
+   "w": 18.61111111111111,
+   "h": 17
+  },
+  "commitSeam": {
+   "mean": 153.18,
+   "px40": 250
+  },
+  "worstAfterCommit": {
+   "mean": 0.14,
+   "px40": 0,
+   "at": 7
+  },
+  "heldVsFinal": {
+   "mean": 0.13,
+   "px40": 0
+  },
+  "skippedPreeditFrames": 0,
+  "inkHeld": 13436,
+  "inkFinal": 13441,
+  "frames": 31
+ },
+ {
+  "tag": "after2pitui-dom-d30-x2-k-tuipitui",
+  "syllable": "글",
+  "box": {
+   "x": 340.609375,
+   "y": 118,
+   "w": 18.61111111111111,
+   "h": 17
+  },
+  "commitSeam": {
+   "mean": 174.27,
+   "px40": 263
+  },
+  "worstAfterCommit": {
+   "mean": 0.09,
+   "px40": 0,
+   "at": 2
+  },
+  "heldVsFinal": {
+   "mean": 0,
+   "px40": 0
+  },
+  "skippedPreeditFrames": 0,
+  "inkHeld": 14299,
+  "inkFinal": 14299,
+  "frames": 22
+ },
+ {
+  "tag": "after2pitui-dom-d30-x2-k-tuipitui",
+  "syllable": "테",
+  "box": {
+   "x": 364.015625,
+   "y": 118,
+   "w": 18.61111111111111,
+   "h": 17
+  },
+  "commitSeam": {
+   "mean": 150.13,
+   "px40": 235
+  },
+  "worstAfterCommit": {
+   "mean": 0.75,
+   "px40": 0,
+   "at": 6
+  },
+  "heldVsFinal": {
+   "mean": 0.75,
+   "px40": 0
+  },
+  "skippedPreeditFrames": 0,
+  "inkHeld": 13534,
+  "inkFinal": 13533,
+  "frames": 15
+ },
+ {
+  "tag": "after2pitui-dom-d30-x2-k-tuipitui",
+  "syllable": "스",
+  "box": {
+   "x": 379.625,
+   "y": 118,
+   "w": 18.61111111111111,
+   "h": 17
+  },
+  "commitSeam": {
+   "mean": 177.69,
+   "px40": 264
+  },
+  "worstAfterCommit": {
+   "mean": 2.95,
+   "px40": 17,
+   "at": 7
+  },
+  "heldVsFinal": {
+   "mean": 3.01,
+   "px40": 16
+  },
+  "skippedPreeditFrames": 0,
+  "inkHeld": 10178,
+  "inkFinal": 9367,
+  "frames": 9
+ },
+ {
+  "tag": "after2pitui-dom-d30-x2-k-tuipitui",
+  "syllable": "트",
+  "box": {
+   "x": 395.25,
+   "y": 118,
+   "w": 18.61111111111111,
+   "h": 17
+  },
+  "commitSeam": {
+   "mean": 194.4,
+   "px40": 288
+  },
+  "worstAfterCommit": {
+   "mean": 0.76,
+   "px40": 0,
+   "at": 1
+  },
+  "heldVsFinal": {
+   "mean": 0.76,
+   "px40": 0
+  },
+  "skippedPreeditFrames": 0,
+  "inkHeld": 11169,
+  "inkFinal": 11177,
+  "frames": 2
+ },
+ {
+  "tag": "after2pitui-webgl2-d30-x2-k-tuipitui",
+  "syllable": "한",
+  "box": {
+   "x": 325,
+   "y": 118,
+   "w": 18.61111111111111,
+   "h": 17
+  },
+  "commitSeam": {
+   "mean": 146.7,
+   "px40": 244
+  },
+  "worstAfterCommit": {
+   "mean": 3.83,
+   "px40": 17,
+   "at": 8
+  },
+  "heldVsFinal": {
+   "mean": 0.09,
+   "px40": 0
+  },
+  "skippedPreeditFrames": 0,
+  "inkHeld": 13553,
+  "inkFinal": 13551,
+  "frames": 29
+ },
+ {
+  "tag": "after2pitui-webgl2-d30-x2-k-tuipitui",
+  "syllable": "글",
+  "box": {
+   "x": 340.609375,
+   "y": 118,
+   "w": 18.61111111111111,
+   "h": 17
+  },
+  "commitSeam": {
+   "mean": 154.37,
+   "px40": 269
+  },
+  "worstAfterCommit": {
+   "mean": 0.05,
+   "px40": 0,
+   "at": 3
+  },
+  "heldVsFinal": {
+   "mean": 0,
+   "px40": 0
+  },
+  "skippedPreeditFrames": 0,
+  "inkHeld": 13926,
+  "inkFinal": 13926,
+  "frames": 21
+ },
+ {
+  "tag": "after2pitui-webgl2-d30-x2-k-tuipitui",
+  "syllable": "테",
+  "box": {
+   "x": 364.015625,
+   "y": 118,
+   "w": 18.61111111111111,
+   "h": 17
+  },
+  "commitSeam": {
+   "mean": 147.5,
+   "px40": 240
+  },
+  "worstAfterCommit": {
+   "mean": 4,
+   "px40": 17,
+   "at": 4
+  },
+  "heldVsFinal": {
+   "mean": 0.71,
+   "px40": 0
+  },
+  "skippedPreeditFrames": 0,
+  "inkHeld": 14894,
+  "inkFinal": 14899,
+  "frames": 14
+ },
+ {
+  "tag": "after2pitui-webgl2-d30-x2-k-tuipitui",
+  "syllable": "스",
+  "box": {
+   "x": 379.625,
+   "y": 118,
+   "w": 18.61111111111111,
+   "h": 17
+  },
+  "commitSeam": {
+   "mean": 176.63,
+   "px40": 279
+  },
+  "worstAfterCommit": {
+   "mean": 2.98,
+   "px40": 16,
+   "at": 7
+  },
+  "heldVsFinal": {
+   "mean": 0.25,
+   "px40": 0
+  },
+  "skippedPreeditFrames": 1,
+  "inkHeld": 9420,
+  "inkFinal": 9426,
+  "frames": 11
+ },
+ {
+  "tag": "after2pitui-webgl2-d30-x2-k-tuipitui",
+  "syllable": "트",
+  "box": {
+   "x": 395.25,
+   "y": 118,
+   "w": 18.61111111111111,
+   "h": 17
+  },
+  "commitSeam": {
+   "mean": 174.33,
+   "px40": 282
+  },
+  "worstAfterCommit": {
+   "mean": 0.83,
+   "px40": 0,
+   "at": 1
+  },
+  "heldVsFinal": {
+   "mean": 0.83,
+   "px40": 0
+  },
+  "skippedPreeditFrames": 0,
+  "inkHeld": 10938,
+  "inkFinal": 10836,
+  "frames": 4
+ }
+]

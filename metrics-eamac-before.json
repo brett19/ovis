@@ -1,0 +1,272 @@
+[
+ {
+  "tag": "eamac-before-dom-d30-x2-k",
+  "syllable": "한",
+  "box": {
+   "x": 403,
+   "y": 50,
+   "w": 18.6,
+   "h": 17
+  },
+  "commitSeam": {
+   "mean": 155.61,
+   "px40": 245
+  },
+  "worstAfterCommit": {
+   "mean": 6.88,
+   "px40": 8,
+   "at": 2
+  },
+  "heldVsFinal": {
+   "mean": 6.95,
+   "px40": 8
+  },
+  "skippedPreeditFrames": 0,
+  "inkHeld": 12644,
+  "inkFinal": 12576,
+  "frames": 23
+ },
+ {
+  "tag": "eamac-before-dom-d30-x2-k",
+  "syllable": "글",
+  "box": {
+   "x": 418.59375,
+   "y": 50,
+   "w": 18.6,
+   "h": 17
+  },
+  "commitSeam": {
+   "mean": 159.14,
+   "px40": 250
+  },
+  "worstAfterCommit": {
+   "mean": 4.78,
+   "px40": 1,
+   "at": 1
+  },
+  "heldVsFinal": {
+   "mean": 4.78,
+   "px40": 1
+  },
+  "skippedPreeditFrames": 0,
+  "inkHeld": 12986,
+  "inkFinal": 13017,
+  "frames": 17
+ },
+ {
+  "tag": "eamac-before-dom-d30-x2-k",
+  "syllable": "테",
+  "box": {
+   "x": 442,
+   "y": 50,
+   "w": 18.6,
+   "h": 17
+  },
+  "commitSeam": {
+   "mean": 156.14,
+   "px40": 259
+  },
+  "worstAfterCommit": {
+   "mean": 8.67,
+   "px40": 11,
+   "at": 3
+  },
+  "heldVsFinal": {
+   "mean": 8.75,
+   "px40": 11
+  },
+  "skippedPreeditFrames": 0,
+  "inkHeld": 12836,
+  "inkFinal": 12879,
+  "frames": 13
+ },
+ {
+  "tag": "eamac-before-dom-d30-x2-k",
+  "syllable": "스",
+  "box": {
+   "x": 457.59375,
+   "y": 50,
+   "w": 18.6,
+   "h": 17
+  },
+  "commitSeam": {
+   "mean": 182.12,
+   "px40": 267
+  },
+  "worstAfterCommit": {
+   "mean": 6.71,
+   "px40": 17,
+   "at": 3
+  },
+  "heldVsFinal": {
+   "mean": 3.92,
+   "px40": 1
+  },
+  "skippedPreeditFrames": 0,
+  "inkHeld": 8508,
+  "inkFinal": 8512,
+  "frames": 8
+ },
+ {
+  "tag": "eamac-before-dom-d30-x2-k",
+  "syllable": "트",
+  "box": {
+   "x": 473.1875,
+   "y": 50,
+   "w": 18.6,
+   "h": 17
+  },
+  "commitSeam": {
+   "mean": 185.61,
+   "px40": 270
+  },
+  "worstAfterCommit": {
+   "mean": 4.53,
+   "px40": 9,
+   "at": 1
+  },
+  "heldVsFinal": {
+   "mean": 4.53,
+   "px40": 9
+  },
+  "skippedPreeditFrames": 0,
+  "inkHeld": 10824,
+  "inkFinal": 10760,
+  "frames": 2
+ },
+ {
+  "tag": "eamac-before-webgl2-d30-x2-k",
+  "syllable": "한",
+  "box": {
+   "x": 403,
+   "y": 50,
+   "w": 18.6,
+   "h": 17
+  },
+  "commitSeam": {
+   "mean": 155.61,
+   "px40": 245
+  },
+  "worstAfterCommit": {
+   "mean": 19.17,
+   "px40": 51,
+   "at": 2
+  },
+  "heldVsFinal": {
+   "mean": 19.15,
+   "px40": 50
+  },
+  "skippedPreeditFrames": 0,
+  "inkHeld": 12644,
+  "inkFinal": 16153,
+  "frames": 25
+ },
+ {
+  "tag": "eamac-before-webgl2-d30-x2-k",
+  "syllable": "글",
+  "box": {
+   "x": 418.59375,
+   "y": 50,
+   "w": 18.6,
+   "h": 17
+  },
+  "commitSeam": {
+   "mean": 159.12,
+   "px40": 250
+  },
+  "worstAfterCommit": {
+   "mean": 29.65,
+   "px40": 118,
+   "at": 2
+  },
+  "heldVsFinal": {
+   "mean": 27.31,
+   "px40": 102
+  },
+  "skippedPreeditFrames": 0,
+  "inkHeld": 13308,
+  "inkFinal": 16668,
+  "frames": 19
+ },
+ {
+  "tag": "eamac-before-webgl2-d30-x2-k",
+  "syllable": "테",
+  "box": {
+   "x": 442,
+   "y": 50,
+   "w": 18.6,
+   "h": 17
+  },
+  "commitSeam": {
+   "mean": 156.08,
+   "px40": 260
+  },
+  "worstAfterCommit": {
+   "mean": 20.53,
+   "px40": 76,
+   "at": 2
+  },
+  "heldVsFinal": {
+   "mean": 20.6,
+   "px40": 73
+  },
+  "skippedPreeditFrames": 0,
+  "inkHeld": 12847,
+  "inkFinal": 17411,
+  "frames": 11
+ },
+ {
+  "tag": "eamac-before-webgl2-d30-x2-k",
+  "syllable": "스",
+  "box": {
+   "x": 457.59375,
+   "y": 50,
+   "w": 18.6,
+   "h": 17
+  },
+  "commitSeam": {
+   "mean": 182.09,
+   "px40": 267
+  },
+  "worstAfterCommit": {
+   "mean": 19.12,
+   "px40": 72,
+   "at": 3
+  },
+  "heldVsFinal": {
+   "mean": 16.51,
+   "px40": 55
+  },
+  "skippedPreeditFrames": 0,
+  "inkHeld": 9638,
+  "inkFinal": 11902,
+  "frames": 7
+ },
+ {
+  "tag": "eamac-before-webgl2-d30-x2-k",
+  "syllable": "트",
+  "box": {
+   "x": 473.1875,
+   "y": 50,
+   "w": 18.6,
+   "h": 17
+  },
+  "commitSeam": {
+   "mean": 185.51,
+   "px40": 271
+  },
+  "worstAfterCommit": {
+   "mean": 22.25,
+   "px40": 76,
+   "at": 1
+  },
+  "heldVsFinal": {
+   "mean": 22.25,
+   "px40": 76
+  },
+  "skippedPreeditFrames": 0,
+  "inkHeld": 11007,
+  "inkFinal": 13997,
+  "frames": 2
+ }
+]
