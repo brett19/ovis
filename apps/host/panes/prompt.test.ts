@@ -7573,11 +7573,11 @@ Enter to select · ↑/↓ to navigate · Esc to cancel
       expect((await card(home))!.id).toBe(queued.id);
       let at = 0;
       pane.onSent = (sent) => {
-        if (sent === "alt+up") pane.screen = open(0);
+        if (sent === "alt+up") pane.screen = `• ${said}\n` + open(0);
         if (sent === "down") {
           at += 1;
           appendFileSync(pane.rollout!, ask("call_2"));
-          pane.screen = open(at);
+          pane.screen = `• ${said}\n` + open(at);
         }
         if (sent === "enter") pane.screen = "› Ask Codex to do anything\n";
       };
@@ -7587,11 +7587,93 @@ Enter to select · ↑/↓ to navigate · Esc to cancel
       pane.sent.length = 0;
       pane.screen = collapsed;
       const later = (await card(home))!;
-      const other = open(0).replace("Which split?", "Which metric?");
+      const other = `• ${said}\n` + open(0).replace("Which split?", "Which metric?");
       pane.replyLostOn = "alt+down";
       pane.onSent = (sent) => { pane.screen = sent === "alt+up" || sent === "alt+down" ? other : pane.screen; };
       expect((await answer(later.id, { option_index: 0 }, { codexHome: home })).status).not.toBe(200);
       expect(pane.sent).toEqual(["alt+up", "alt+down"]);
+    });
+  });
+
+  test.each(["replacement call", "call during open", "call after move", "switch after moving", "switch before typing", "switch before Enter", "missing history"])(
+    "refuses a stale collapsed Codex answer with identical labels: %s", async scenario => {
+      const said = "The training data is split by date, so the evaluation never sees a later example.";
+      const collapsed = `\n• ${said}\n• WAITING\n• Queued follow-up inputs\n  ? 1 question · 8s\n    alt+↑ to answer\n› Ask Codex to do anything\n  GPT-6-Sol xhigh · ~/lab · Context 97% left\n`;
+      const open = (at: number) => `${scenario === "missing history" ? "" : "• " + said}\n• Queued follow-up inputs\n  Which split?\n  ${at === 0 ? "›" : " "} 1. train\n  ${at === 1 ? "›" : " "} 2. test\n  ${at === 2 ? "›" : " "} 3. Other\n  enter submit   ctrl+] skip   alt+↓ main prompt\n`;
+      await withPane("codex", "working", collapsed, async pane => {
+        const home = join(pane.root, "codex");
+        pane.cwd = pane.root;
+        mkdirSync(join(home, "sessions"), { recursive: true });
+        const ask = (id: string) => ({ type: "response_item", payload: { type: "function_call", name: "request_user_input_async", call_id: id,
+          arguments: JSON.stringify({ questions: [{ title: "Which split?", options: ["train", "test"] }] }) } });
+        const path = (id: string) => join(home, "sessions", `rollout-${id}.jsonl`);
+        for (const id of ["a", "b"]) writeFileSync(path(id), [
+          { type: "session_meta", payload: { id, source: "cli" } },
+          { type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: said }] } },
+          ask("same"),
+        ].map(entry => JSON.stringify(entry)).join("\n") + "\n");
+        pane.rollout = path("a");
+        const queued = (await card(home))!;
+        expect(queued.question).toBe("Which split?");
+        if (scenario === "replacement call") appendFileSync(pane.rollout, JSON.stringify(ask("new")) + "\n");
+        const custom = scenario === "switch before typing";
+        const move = scenario === "switch after moving" || scenario === "call after move";
+        let at = 0;
+        pane.onSent = key => {
+          if (key === "alt+up") {
+            pane.screen = open(0);
+            if (scenario === "call during open") appendFileSync(path("a"), JSON.stringify(ask("new")) + "\n");
+          }
+          if (key === "down") {
+            pane.screen = open(++at);
+            if (scenario === "call after move") {
+              const reply = [{ questionItemId: JSON.stringify(["request_user_input_async", "same", 0]) }];
+              const text = `<send_user_message_question_reply>${JSON.stringify(reply)}</send_user_message_question_reply>`;
+              const item = { type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text }] } };
+              appendFileSync(path("a"), JSON.stringify(item) + "\n" + JSON.stringify(ask("new")) + "\n");
+            }
+            if (scenario === "switch after moving" || (custom && at === 2)) pane.rollout = path("b");
+          }
+          if (key === "enter") pane.screen = "› Ask Codex to do anything\n";
+        };
+        const beforeKey = async () => { if (scenario === "switch before Enter") pane.rollout = path("b"); };
+        const choice = custom ? { custom_text: "private answer" } : { option_index: move ? 1 : 0 };
+        expect(await answer(queued.id, choice, { codexHome: home, beforeKey })).toEqual({ status: 409, code: "prompt_changed" });
+        expect(pane.sent).toEqual(scenario === "replacement call" ? [] : move ? ["alt+up", "down"]
+          : custom ? ["alt+up", "down", "down"] : ["alt+up"]);
+      });
+    },
+  );
+
+  test.each([false, true])("corrects a hidden Codex queue only after the same conversation returns (switched: %s)", async switched => {
+    const said = "The training data is split by date, so the evaluation never sees a later example.";
+    const collapsed = `\n• ${said}\n• WAITING\n• Queued follow-up inputs\n  ? 2 questions · 8s\n    alt+↑ to answer\n› Ask Codex to do anything\n  GPT-6-Sol xhigh · ~/lab · Context 97% left\n`;
+    const opened = "\n• Queued follow-up inputs\n  1 of 2\n  Which metric?\n  › 1. train\n    2. test\n    3. Other\n  enter submit   ctrl+] skip   alt+↓ main prompt\n";
+    await withPane("codex", "working", collapsed, async pane => {
+      pane.cwd = pane.root;
+      const home = join(pane.root, "codex");
+      mkdirSync(join(home, "sessions"), { recursive: true });
+      const questions = ["Which split?", "Which metric?"].map(title => ({ title, options: ["train", "test"] }));
+      for (const id of ["a", "b"]) {
+        writeFileSync(join(home, "sessions", `rollout-${id}.jsonl`), [
+          { type: "session_meta", payload: { id, source: "cli" } },
+          { type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: said }] } },
+          { type: "response_item", payload: { type: "function_call", name: "request_user_input_async", call_id: id, arguments: JSON.stringify({ questions }) } },
+        ].map(row => JSON.stringify(row)).join("\n") + "\n");
+      }
+      pane.rollout = join(home, "sessions", "rollout-a.jsonl");
+      const queued = (await card(home))!;
+      expect(queued.question).toBe("Which split?");
+      pane.onSent = key => {
+        if (key === "alt+up") pane.screen = `• ${said}\n` + opened;
+        if (key === "alt+down") {
+          pane.screen = collapsed;
+          if (switched) pane.rollout = join(home, "sessions", "rollout-b.jsonl");
+        }
+      };
+      expect(await answer(queued.id, { option_index: 1 }, { codexHome: home })).toEqual({ status: 409, code: "prompt_changed" });
+      expect(pane.sent).toEqual(["alt+up", "alt+down"]);
+      expect((await card(home))?.question).toBe(switched ? "Which split?" : "Which metric?");
     });
   });
 

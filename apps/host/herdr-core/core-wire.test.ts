@@ -2076,6 +2076,9 @@ describe("herdr-core adapter, agents", () => {
     { argv: ["codex", "--remote", "unix:///another/store"], found: false },
     { argv: ["codex", "--remote=unix:///another/store"], found: false },
     { argv: ["codex", "--", "--remote"], found: true },
+    { argv: ["codex", "-C", "review"], found: true },
+    { argv: ["codex", "--cd", "review", "exec", "task"], found: false },
+    { argv: ["codex", "--profile", "review", "resume", "--last"], found: true },
     { argv: ["codex", "review"], found: false },
     { argv: ["bash"], found: false },
     { argv: ["codex", "app-server", "--listen", "unix:///tmp/test"], found: false },
@@ -3443,6 +3446,26 @@ describe("herdr-core adapter, the typing lease's write gate", () => {
       expect([cores.flatMap((core) => core.typed), keysSent(cores)]).toEqual([[], 0]);
     });
   }
+
+  it.each(["enter", "text"])("drops a card's %s if hc opens the attach after the target changed", async kind => {
+    const attaching = Promise.withResolvers<void>();
+    const opened = Promise.withResolvers<void>();
+    const { cores } = await served([terminal("t1")], {
+      "terminal.attach": () => { attaching.resolve(); return opened.promise.then(() => ({ channel: cores.at(-1)!.channel(), terminal: terminal("t1") })); },
+    });
+    let thread = "a";
+    const options = { automatic: true, guard: () => true, confirm: async () => thread === "a" };
+    const writer = ovisWriter("card");
+    const before = inputLedger.mark("t1");
+    const sent = kind === "enter" ? inputController.sendKeys(writer, "t1", ["enter"], options)
+      : inputController.sendText(writer, "t1", "answer", options);
+    await attaching.promise;
+    thread = "b";
+    opened.resolve();
+    await expect(sent).rejects.toMatchObject({ code: "cancelled" });
+    expect(cores.flatMap(core => core.typed)).toEqual([]);
+    expect(inputLedger.mark("t1")).toBe(before);
+  });
 
   it("asks a card's confirmation again after the revoke: one refused then types nothing (#4)", async () => {
     const { socket, cores } = await setup([terminal("t1")]);
