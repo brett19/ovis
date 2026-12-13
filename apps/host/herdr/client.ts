@@ -547,7 +547,7 @@ export async function paneSelectionRead(paneId: string, anchor: PaneTextPoint, c
   return result.text;
 }
 
-export type ProcessInfo = PaneProcessInfo;
+export type ProcessInfo = PaneProcessInfo & { other_machine?: true };
 
 /**
  * The pane's shell and foreground processes, or undefined when herdr names none. Always by

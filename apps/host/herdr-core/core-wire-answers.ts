@@ -476,7 +476,7 @@ export function createAnswers(hc: HcConnection, firstTurn: FirstTurn, forgetTurn
     async "pane.process_info"(params) {
       const paneId = paneIdOf(params);
       // another machine's pids name nothing here: a reader must not take one of this PC's processes for it, nor fetch terminal.get over SSH only to discard it
-      if (options.otherMachine) return { type: "pane_process_info", process_info: { pane_id: paneId, shell_pid: null, foreground_process_group_id: null, foreground_processes: [] } };
+      if (options.otherMachine) return { type: "pane_process_info", process_info: { pane_id: paneId, other_machine: true, shell_pid: null, foreground_process_group_id: null, foreground_processes: [] } };
       const found = withJob(await terminal(paneId));
       // a template's program runs below the shell hc names in front: read the rest of that job (#4052)
       const job = runsCommandString(found.foreground) ? await jobProcessesBelow(found.foreground.pid) : null;
