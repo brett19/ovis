@@ -159,6 +159,19 @@ describe("the machine events stream", () => {
     }
   });
 
+  it("releases the subscription if the stream ends during registration", async () => {
+    const { manager, listening } = managerStandIn();
+    let released = 0;
+    const stream = await open(manager, end => {
+      end();
+      return () => { released++; };
+    });
+    expect(await stream.readUntil(1)).toBe("ended");
+    await stream.close();
+    expect(released).toBe(1);
+    expect(listening()).toBe(0);
+  });
+
   it("ends a revoked device's stream cleanly while it keeps up, and drops what waits for one that stopped reading", async () => {
     const { manager, emit } = managerStandIn();
     const revokes: (() => void)[] = [];

@@ -258,7 +258,8 @@ export async function handleMachineRequest(request: Request, manager: MachineMan
           drop = () => { if (closed) return; closed = true; cleanup(); try { controller.error(new Error("machine events: stream ended")); } catch {} };
           // a revoked device that keeps up gets a clean end; one with a backlog waiting is not reading it, so that is dropped
           unwatchDevice = onRevoke?.(() => { if ((queue?.queued() ?? 0) > 0) drop(); else close(); });
-          if (closed) return;
+          // Registration itself can end the stream before its unsubscribe function is returned.
+          if (closed) { unwatchDevice?.(); return; }
           const queued = () => MACHINE_EVENTS_QUEUE_BYTES - (controller.desiredSize ?? MACHINE_EVENTS_QUEUE_BYTES);
           accountTaken = () => {
             if (!relayBudget || closed) return;
@@ -312,7 +313,7 @@ export async function handleMachineRequest(request: Request, manager: MachineMan
           const wire = rosterWire(url.searchParams);
           stop = subscribeMachineEvents({ manager, preferences, herdrSidebar, seen, pairings, ...visibility },
             (event) => send(`data: ${JSON.stringify(wireMachineEvent(event, wire))}\n\n`));
-          if (closed) { cleanup(); return; }
+          if (closed) { stop(); return; }
           // Named SSE event so EventSource clients can observe liveness via addEventListener("heartbeat")
           // without triggering onmessage or breaking existing data-only event parsers.
           heartbeat = machineEventsClock.heartbeat(() => send("event: heartbeat\ndata: {}\n\n"));

@@ -2,14 +2,14 @@
  * Commands sent through an agent's own API instead of typed into its terminal, where the agent has a route for that
  * command and the pane's own session can be reached (docs/agent-commands.md, "The three contracts"). Everything else
  * is typed as before. Once a request may have reached the agent, the command is never typed as well. A Codex on the
- * server Ovis started for it also takes a plain message at rest this way (sendTextAsData).
+ * server Ovis started for it also takes a plain message at rest this way.
  */
 import type { HerdrPane, SlashCommand } from "../../../packages/protocol/protocol.ts";
 import { omoPaneSocket } from "./omo-pane-socket.ts";
 import { openCodePaneService } from "./opencode-native.ts";
 import type { CommandSend } from "./outcome.ts";
 import { agentDriver } from "../agents/agent-driver.ts";
-import type { CommandDataRoute, DataSent, TextSent } from "../agents/common/command-driver.ts";
+import type { CommandDataRoute, DataSent } from "../agents/common/command-driver.ts";
 export { codexDisagrees } from "../agents/codex/codex-send.ts";
 export type { CommandDataRoute, DataSent };
 
@@ -47,9 +47,4 @@ export async function sendCommandAsData(pane: HerdrPane, route: CommandDataRoute
     openCode: () => openCodePaneService(pane, undefined, openCodeStateDir),
     omoSocket: () => omoPaneSocket(pane),
   }, route);
-}
-
-export async function sendTextAsData(pane: HerdrPane, text: string, mayWrite: () => boolean, clientId?: string): Promise<TextSent | null> {
-  const transport = agentDriver(pane.agent).text;
-  return transport ? transport.send(pane, text, mayWrite, clientId) : null;
 }

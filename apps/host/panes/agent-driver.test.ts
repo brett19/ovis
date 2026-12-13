@@ -1,3 +1,4 @@
+import { resolveAgent } from "../agents/common/pane-context.ts";
 import { expect, it, spyOn } from "bun:test";
 import type { HerdrPane } from "../../../packages/protocol/protocol.ts";
 import { SUPPORTED_AGENT_KINDS } from "../../../packages/protocol/supported-agents.ts";
@@ -9,7 +10,7 @@ import * as codex from "../approvals/codex.ts";
 import * as herdr from "../herdr/client.ts";
 import { probeAgentModels } from "./agent-model-probe.ts";
 import { storedSessionOfLaunch } from "./session-resume.ts";
-import { commandDataRoute, sendCommandAsData, sendTextAsData } from "./command-data-send.ts";
+import { commandDataRoute, sendCommandAsData } from "./command-data-send.ts";
 import { prepareCommandSend } from "./command-sends.ts";
 import { builtinCommands, scanPaneCommands } from "./commands.ts";
 
@@ -71,15 +72,20 @@ it("sends the command and the next turn only to the thread still shown, asking t
     const command = route("codex", "/plan")!;
     expect(await sendCommandAsData(target, command, () => false)).toBeNull();
     expect(await sendCommandAsData(target, command, () => true)).toMatchObject({ ran: true });
-    expect(await sendTextAsData(target, "hello", () => true, "client")).toMatchObject({ turn: "started", over });
+    const driver = agentDriver(resolveAgent(target).agent);
+    expect(await driver.text?.send(target, "hello", () => true, "client")).toMatchObject({ turn: "started", over });
     expect(turn.mock.calls[0]?.slice(0, 4)).toEqual(["driver", "thread", "hello", "client"]);
+    const sessionOnly = { ...pane, agent_session: target.agent_session };
+    const sessionDriver = agentDriver(resolveAgent(sessionOnly).agent);
+    expect(sessionDriver).toBe(driver);
+    expect(await sessionDriver.text?.send(sessionOnly, "next", () => true, "client")).toMatchObject({ turn: "started", over });
     plan.mockResolvedValueOnce("unknown");
     await expect(sendCommandAsData(target, command, () => true)).rejects.toMatchObject({ code: "timeout" });
     live.mockResolvedValue({ ...target, agent_session: { ...target.agent_session, value: "replacement" } });
     expect(await sendCommandAsData(target, command, () => true)).toBeNull();
-    expect(await sendTextAsData(target, "late", () => true)).toBeNull();
+    expect(await driver.text?.send(target, "late", () => true)).toBeNull();
     expect(plan).toHaveBeenCalledTimes(3);
-    expect(turn).toHaveBeenCalledTimes(1);
+    expect(turn).toHaveBeenCalledTimes(2);
   } finally {
     live.mockRestore();
     status.mockRestore();
@@ -113,7 +119,7 @@ it("uses one transcript reader for history and live output, and only the agent's
   for (const hook of APPROVAL_ADAPTERS) expect(agentDriver(hook.kind).approval).toBe(hook);
 });
 
-it("exposes only implemented operations and keeps unsupported sends off native channels", async () => {
+it("exposes only implemented operations and keeps unsupported sends off native channels", () => {
   for (const name of SUPPORTED_AGENT_KINDS) {
     const driver = agentDriver(name);
     expect(Boolean(driver.stream) !== Boolean(driver.page), name).toBe(true);
@@ -122,7 +128,7 @@ it("exposes only implemented operations and keeps unsupported sends off native c
   for (const name of ["constructor", "__proto__", "toString", "other"]) {
     expect(agentDriver(name).resume).toBeUndefined();
     expect(agentDriver(name).model).toBeUndefined();
-    expect(await sendTextAsData({ ...pane, agent: name }, "hello", () => { throw new Error("unexpected write"); })).toBeNull();
+    expect(agentDriver(name).text).toBeUndefined();
   }
 });
 

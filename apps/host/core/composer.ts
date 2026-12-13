@@ -16,7 +16,7 @@ import { claudeProcesses } from "../panes/transcript-claude.ts";
 import { paneProcessRoots } from "../panes/transcript-paths.ts";
 import { claudeRestoredPaste } from "../agents/claude/claude-store.ts";
 import type { CommandSend } from "../panes/outcome.ts";
-import { commandDataRoute, sendTextAsData, sendCommandAsData } from "../panes/command-data-send.ts";
+import { commandDataRoute, sendCommandAsData } from "../panes/command-data-send.ts";
 import { processStartedAt } from "../platform/process-start.ts";
 import { isOmpProcess, ompLoadsIntegration } from "../agents/omp/omp.ts";
 import { processEnviron } from "../platform/process-env.ts";
@@ -813,9 +813,10 @@ export function createSubmitText({ currentLifetime, options, lastTyped, attachme
         // a Codex on the server Ovis started for it takes plain text as a turn of its thread, at rest: nothing joins what
         // is typed in its own box, and none of its own screens takes it. Into a turn that thread runs, a message sent at
         // once is typed as before: it is the user's own send
-        if (pane && !command && clearDraft === undefined && !sendAnyway && agentDriver(agent).text?.accepts(text, sent)) {
+        const nativeText = agentDriver(agent).text;
+        if (pane && !command && clearDraft === undefined && !sendAnyway && nativeText?.accepts(text, sent)) {
           if (expectedTarget !== undefined) requireTarget(await paneGet(paneId));
-          const viaData = await sendTextAsData(pane, text, () => {
+          const viaData = await nativeText.send(pane, text, () => {
             try { inTime(); } catch (error) { refused = error; return false; }
             return mayType() && liveRequest(paneId, writer);
           });
