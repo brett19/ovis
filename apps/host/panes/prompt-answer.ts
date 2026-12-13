@@ -720,6 +720,7 @@ export async function answerPrompt(request: Pick<Request, "signal">, body: Promp
             // key (a move keeps its own cancellation boundaries)
             const call = parsed.copilotAsk;
             const asked = (): boolean => asks() && !request.signal.aborted
+              && (agyTarget === undefined || (!deadline.aborted && !look.aborted && now() < Math.min(deadlineAt, readUntil)))
               && (!call || (call.foregroundUnchanged?.() === true && call.unchanged?.() === true && now() < readUntil))
               && (parsed.gjcCall === undefined || gjcCallStillOpenInFile(parsed.gjcCall));
             let confirmationRefused = false;
@@ -738,7 +739,8 @@ export async function answerPrompt(request: Pick<Request, "signal">, body: Promp
                 || copilotQuestionCommand(final) !== call.command || signal.aborted;
               return !confirmationRefused;
             } : agyTarget === undefined ? undefined : async () => {
-              confirmationRefused = agyTarget !== await agySelection(body.pane_id);
+              const signal = AbortSignal.any([look, deadline]);
+              confirmationRefused = !asked() || agyTarget !== await untilAborted(agySelection(body.pane_id), signal);
               return !confirmationRefused && asked();
             };
             try {

@@ -807,8 +807,8 @@ export function createPendingDelivery({ options, clients, attachments, sight, se
       const requester = requesters.get(item);
       const by = isClient(item.owner) ? item.owner : requester !== undefined && typists(paneId).includes(requester) ? requester : null;
       if (by === null) return;
-      const bound = await bindLaunched(item);
-      if (bound === "wait") return;
+      const bound = await bindLaunched(item).catch(error => holdChangedLaunch(item, error));
+      if (bound === null || bound === "wait") return;
       if (bound === "ended") { holdFor(item, LAUNCH_GONE); drainAgain.add(paneId); return; }
       if (await awaitsOmp(item)) return;
       if (cardWaiting(paneId)) return;
@@ -1060,11 +1060,20 @@ export function createPendingDelivery({ options, clients, attachments, sight, se
     item.identity.omoSession ??= identity.omoSession;
     item.identity.claudeSession ??= identity.claudeSession;
   }
+  // Losing ownership at either automatic lookup ends this attempt even if the
+  // same selection returns before the next drain. Only an explicit retry may send it.
+  function holdChangedLaunch(item: PendingItem, error: unknown): null {
+    if (!(error instanceof HerdrError) || error.code !== TARGET_CHANGED.code) throw error;
+    holdFor(item, TARGET_CHANGED);
+    return null;
+  }
   async function learnLaunched(paneId: string): Promise<void> {
     const items = launchBoundIn(paneId);
     if (items.length === 0) return;
     for (const item of items) {
-      const { identity, shellPid, processes, held } = await currentIdentity(paneId, item.identity.processPid ?? null);
+      const current = await currentIdentity(paneId, item.identity.processPid ?? null).catch(error => holdChangedLaunch(item, error));
+      if (!current) continue;
+      const { identity, shellPid, processes, held } = current;
       if (launchGone(item, identity, shellPid, processes)) holdFor(item, LAUNCH_GONE);
       else if (identity.processBirth == null && item.identity.processBirth != null && identity.processPid === item.identity.processPid) continue;
       else if (targetChanged(item, identity)) holdFor(item, TARGET_CHANGED);

@@ -1300,6 +1300,20 @@ describe("the answer route moves between questions, one key at a time, each seen
     });
   });
 
+  test("agy: an owner lookup that outlasts the answer deadline sends no key", async () => {
+    const screen = readFileSync(join(import.meta.dir, "../fixtures/agy-1.5.6-ask.txt"), "utf8");
+    await withPane("agy", screen, async pane => {
+      const prompt = await card();
+      const { options, lapse } = lapsing();
+      const beforeKey = async () => {
+        spyOn(agy, "agySelection").mockImplementationOnce(async () => { lapse(); return "first"; });
+      };
+      const result = await move(prompt.id, { option_index: 0 }, { ...options, beforeKey });
+      expect(pane.sent).toEqual([]);
+      expect(result).toEqual({ status: 409, code: "prompt_changed" });
+    });
+  });
+
   test("agy: no viewer is granted the typing lease between a write-in's keys, so none can change the editor before its paste (r4 H1)", async () => {
     const screen = (cursor: number, writeIn: string | null): string => {
       const rows = ["(Recommended) Bun test", "Vitest", "Write-in..."].map((label, idx) => `${idx === cursor ? "▸ " : "  "}${idx + 1}. ${label}`);

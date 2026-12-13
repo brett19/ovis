@@ -1,6 +1,6 @@
 import { expect, it, spyOn } from "bun:test";
 import { Database } from "bun:sqlite";
-import { closeSync, mkdirSync, openSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { withTempDir } from "../../../../packages/protocol/fs-test-helpers.ts";
 import * as herdr from "../../herdr/client.ts";
@@ -85,6 +85,38 @@ it.skipIf(process.platform === "win32")("restarting one agy in the same director
       forgetTranscriptState();
       for (const child of owners.values()) { child.kill(); await child.exited; }
     }
+  }));
+
+it.skipIf(process.platform === "win32")("pins the empty catalog before agy's first transcript and refuses a missing written ledger", () =>
+  withTempDir("agy-unwritten-", async dir => {
+    const { session, lock, path } = conversation(dir, 1);
+    mkdirSync(join(dir, "conversations"));
+    const database = join(dir, "conversations", `${session}.db`);
+    const create = () => {
+      const db = new Database(database);
+      try { db.exec("CREATE TABLE steps(idx INTEGER PRIMARY KEY, status INTEGER)"); } finally { db.close(); }
+    };
+    const front = spyOn(herdr, "paneProcessInfo").mockResolvedValue({
+      pane_id: pane.pane_id, foreground_processes: [{ pid: process.pid, name: "agy", argv: ["agy"] }],
+    });
+    const release = holdForLife(lock, "exclusive");
+    try {
+      expect(await agySelection("left")).toBeNull();
+      create();
+      const first = await agySelection("left");
+      expect(first).toBeString();
+      expect(await agySelection("left")).toBe(first);
+      renameSync(database, `${database}.old`);
+      create();
+      const next = await agySelection("left");
+      expect(next).toBeString();
+      expect(next).not.toBe(first);
+      const db = new Database(database);
+      try { db.exec("INSERT INTO steps VALUES (0, 3)"); } finally { db.close(); }
+      expect(await agySelection("left")).toBeNull();
+      writeFileSync(path, "{}\n");
+      expect(await agySelection("left")).not.toBe(next);
+    } finally { release(); front.mockRestore(); }
   }));
 
 for (const scenario of ["left behind", "open only", "shared", "two locks", "redirected transcript"] as const) {
