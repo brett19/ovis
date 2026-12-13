@@ -16,7 +16,7 @@ function tracked(folder: string): string[] {
 }
 
 /**
- * Outside lib/fap the web may import only the standalone session requests from the SDK.
+ * Outside lib/fap the web may import only the native HTTP and stream entries from the SDK.
  * Check comments too, and reject a second import even in a file using that entry point.
  */
 function reachesLink(sources: readonly { file: string; code: string }[]): string[] {
@@ -25,7 +25,7 @@ function reachesLink(sources: readonly { file: string; code: string }[]): string
   const allowed = [`${dirname(WEB)}/package.json`, `${dirname(WEB)}/tsconfig.web.json`];
   return sources.filter(({ file, code }) => {
     if (file.startsWith(LIB_FAP) || allowed.includes(file)) return false;
-    const rest = code.replace(/(?:@ovis\/sdk\/session-requests|packages\/sdk\/session-requests\.ts)(?=["'`])/g, "");
+    const rest = code.replace(/(?:@ovis\/sdk\/(?:host|session-requests)|packages\/sdk\/(?:host|channel|event-source|session-requests)\.ts)(?=["'`])/g, "");
     return /\/ws\/fap\b|fap-link|@ovis\/sdk|packages\/sdk(?:\/|["'`])/.test(rest);
   }).map(({ file }) => file);
 }
@@ -61,10 +61,10 @@ describe("the web's way to the agent link", () => {
     ]);
   });
 
-  it("bundles the browser API with session requests as its only SDK module and no FAP runtime", async () => {
+  it("bundles the web HTTP and socket clients through the native SDK without FAP", async () => {
     const imports = new Set<string>();
     const build = await Bun.build({
-      entrypoints: [join(repo, WEB, "lib/api/workspaces.ts")],
+      entrypoints: ["lib/api.ts", "lib/api/workspaces.ts", "lib/ws.ts"].map(file => join(repo, WEB, file)),
       target: "browser",
       plugins: [{
         name: "web-session-imports",
@@ -75,8 +75,10 @@ describe("the web's way to the agent link", () => {
     });
     expect(build.success).toBe(true);
     expect([...imports].some(path => path.endsWith(`/${WEB}/lib/api.ts`))).toBe(true);
-    expect([...imports].filter(path => /\/(?:packages\/(?:sdk|fap-link)|lib\/fap)\//.test(path)))
-      .toEqual([join(repo, "packages/sdk/session-requests.ts").split("\\").join("/")]);
+    for (const file of ["host.ts", "session-requests.ts", "channel.ts"]) {
+      expect([...imports].some(path => path.endsWith(`/packages/sdk/${file}`))).toBe(true);
+    }
+    expect([...imports].filter(path => /\/(?:packages\/fap-link|lib\/fap)\/|\/sdk\/(?:index|agents|fap[^/]*)\.ts$/.test(path))).toEqual([]);
   });
 
   it("is not re-exported by another package the web may import", () => {

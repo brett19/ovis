@@ -1,3 +1,6 @@
+import { workspaceRequests } from "./workspace-requests.ts";
+import { createTab } from "./session-requests.ts";
+import type { CreateWorkspaceRequest } from "../protocol/workspace-lifecycle.ts";
 import type { PaneSplit, SplitPaneDirection } from "../protocol/pane-layout.ts";
 import type { HerdrWorkspace } from "../protocol/protocol.ts";
 import type {
@@ -8,7 +11,7 @@ import type {
   WorktreeRemoved,
 } from "../protocol/workspace-lifecycle.ts";
 import { OvisError, assertKnownKeys } from "./errors.ts";
-import { type OvisTransport, machinePath, readSnapshot, requestJson, sendJson } from "./transport.ts";
+import { assertValidMachineId, type OvisTransport, machinePath, readSnapshot, requestJson, sendJson } from "./transport.ts";
 
 export interface WorkspaceAgentLaunch {
   readonly kind: string;
@@ -94,12 +97,17 @@ function requireNonEmpty(value: string, field: string, context: string): string 
   return value;
 }
 
-function buildCreateBody(options?: CreateWorkspaceOptions): Record<string, unknown> {
+function agentRequest(agent: WorkspaceAgentLaunch | null) {
+  if (!agent) return agent;
+  return { kind: agent.kind, ...(agent.name !== undefined && { name: agent.name }), ...(agent.args && { args: [...agent.args] }) };
+}
+
+function buildCreateBody(options?: CreateWorkspaceOptions): CreateWorkspaceRequest {
   if (options === undefined) return {};
   return {
     ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
     ...(options.label !== undefined ? { label: options.label } : {}),
-    ...(options.agent !== undefined ? { agent: options.agent } : {}),
+    ...(options.agent !== undefined ? { agent: agentRequest(options.agent) } : {}),
     ...(options.first_message !== undefined ? { first_message: options.first_message } : {}),
     ...(options.first_message_connection !== undefined ? { first_message_connection: options.first_message_connection } : {}),
     ...(options.env !== undefined ? { env: options.env } : {}),
@@ -108,51 +116,40 @@ function buildCreateBody(options?: CreateWorkspaceOptions): Record<string, unkno
 
 /** Creates the HTTP-backed `WorkspacesApi` for a local or machine-scoped client. */
 export function createWorkspacesApi(transport: OvisTransport, machineId?: string): WorkspacesApi {
-  const pathOf = (path: string) => machinePath(path, machineId);
+  const pc = assertValidMachineId(machineId ?? "local");
+  const pathOf = (path: string) => machinePath(path, pc);
+  const postJson = <T>(url: string, data: unknown, signal?: AbortSignal) => sendJson<T>(transport, "POST", url, data, signal);
+  const requests = workspaceRequests({ postJson, getJson: (url, init) => requestJson(transport, url, init) });
 
   const worktrees: WorktreesApi = {
     list(workspaceId: string, options?: { readonly signal?: AbortSignal | undefined }): Promise<WorktreeListing> {
       requireNonEmpty(workspaceId, "workspaceId", "workspaces.worktrees.list");
-      const query = new URLSearchParams({ workspace_id: workspaceId });
-      const init: RequestInit = { method: "GET", ...(options?.signal !== undefined ? { signal: options.signal } : {}) };
-      return requestJson<WorktreeListing>(transport, `${pathOf("/api/worktree/list")}?${query.toString()}`, init);
+      return requests.listWorktrees(workspaceId, pc, options?.signal);
     },
     create(options: CreateWorktreeOptions): Promise<WorktreeOpened> {
       assertKnownKeys(options as unknown as Record<string, unknown>, WORKTREE_CREATE_KEYS, "workspaces.worktrees.create");
       requireNonEmpty(options.workspaceId, "workspaceId", "workspaces.worktrees.create");
       requireNonEmpty(options.branch, "branch", "workspaces.worktrees.create");
-      return sendJson<WorktreeOpened>(
-        transport,
-        "POST",
-        pathOf("/api/worktree/create"),
-        {
-          workspace_id: options.workspaceId,
-          branch: options.branch,
-          ...(options.base !== undefined ? { base: options.base } : {}),
-          ...(options.label !== undefined ? { label: options.label } : {}),
-          ...(options.path !== undefined ? { path: options.path } : {}),
-          ...(options.agent !== undefined ? { agent: options.agent } : {}),
-        },
-        options.signal,
-      );
+      return requests.createWorktree({
+        workspace_id: options.workspaceId,
+        branch: options.branch,
+        ...(options.base !== undefined ? { base: options.base } : {}),
+        ...(options.label !== undefined ? { label: options.label } : {}),
+        ...(options.path !== undefined ? { path: options.path } : {}),
+        ...(options.agent !== undefined ? { agent: agentRequest(options.agent) } : {}),
+      }, pc, options.signal);
     },
     remove(workspaceId: string, options?: RemoveWorktreeOptions): Promise<WorktreeRemoved> {
       requireNonEmpty(workspaceId, "workspaceId", "workspaces.worktrees.remove");
       if (options !== undefined) {
         assertKnownKeys(options as unknown as Record<string, unknown>, WORKTREE_REMOVE_KEYS, "workspaces.worktrees.remove");
       }
-      return sendJson<WorktreeRemoved>(
-        transport,
-        "POST",
-        pathOf("/api/worktree/remove"),
-        {
-          workspace_id: workspaceId,
-          ...(options?.force !== undefined ? { force: options.force } : {}),
-          ...(options?.expectedCheckout !== undefined ? { expected_checkout: options.expectedCheckout } : {}),
-          ...(options?.expectedGitId !== undefined ? { expected_git_id: options.expectedGitId } : {}),
-        },
-        options?.signal,
-      );
+      return requests.removeWorktree({
+        workspace_id: workspaceId,
+        ...(options?.force !== undefined ? { force: options.force } : {}),
+        ...(options?.expectedCheckout !== undefined ? { expected_checkout: options.expectedCheckout } : {}),
+        ...(options?.expectedGitId !== undefined ? { expected_git_id: options.expectedGitId } : {}),
+      }, pc, options?.signal);
     },
   };
 
@@ -167,13 +164,7 @@ export function createWorkspacesApi(transport: OvisTransport, machineId?: string
       if (options !== undefined) {
         assertKnownKeys(options as unknown as Record<string, unknown>, CREATE_KEYS, "workspaces.create");
       }
-      return sendJson<WorkspaceCreated>(
-        transport,
-        "POST",
-        pathOf("/api/workspace/create"),
-        buildCreateBody(options),
-        options?.signal,
-      );
+      return requests.createWorkspace(buildCreateBody(options), pc, options?.signal);
     },
     rename(
       workspaceId: string,
@@ -211,13 +202,7 @@ export function createWorkspacesApi(transport: OvisTransport, machineId?: string
       if (options !== undefined) {
         assertKnownKeys(options as unknown as Record<string, unknown>, CREATE_KEYS, "workspaces.createTab");
       }
-      return sendJson<TabCreated>(
-        transport,
-        "POST",
-        pathOf("/api/tab/create"),
-        { workspace_id: workspaceId, ...buildCreateBody(options) },
-        options?.signal,
-      );
+      return createTab(postJson, pc, { workspace_id: workspaceId, ...buildCreateBody(options) }, options?.signal);
     },
     split(paneId: string, direction: SplitPaneDirection, options?: SplitPaneOptions): Promise<PaneSplit> {
       requireNonEmpty(paneId, "paneId", "workspaces.split");
@@ -231,17 +216,11 @@ export function createWorkspacesApi(transport: OvisTransport, machineId?: string
       if (options !== undefined) {
         assertKnownKeys(options as unknown as Record<string, unknown>, SPLIT_KEYS, "workspaces.split");
       }
-      return sendJson<PaneSplit>(
-        transport,
-        "POST",
-        pathOf("/api/pane/split"),
-        {
-          pane_id: paneId,
-          direction,
-          ...(options?.focus !== undefined ? { focus: options.focus } : {}),
-        },
-        options?.signal,
-      );
+      return requests.split({
+        pane_id: paneId,
+        direction,
+        ...(options?.focus !== undefined ? { focus: options.focus } : {}),
+      }, pc, options?.signal);
     },
     worktrees,
   };

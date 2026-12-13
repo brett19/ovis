@@ -76,3 +76,14 @@ describe("session requests through the page's active transport", () => {
     ]);
   });
 });
+
+it("uses the active page transport for a usage handoff, even when the page connected after startup", async () => {
+  const { cancelUsageLogin } = await import("./api.ts");
+  const calls = relay(new Response(null, { status: 204 }));
+  await cancelUsageLogin("fixture");
+  expect(calls).toHaveLength(1);
+  expect(calls[0]).toMatchObject({
+    url: "/api/usage/login/cancel", init: { method: "POST", body: JSON.stringify({ login: "fixture" }), keepalive: true },
+  });
+  expect(new Headers(calls[0]!.init.headers).has("x-request-id")).toBe(true);
+});

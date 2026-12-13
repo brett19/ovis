@@ -1,3 +1,4 @@
+import { readTranscript } from "./resource-requests.ts";
 import { withoutTrailingBreaks } from "../protocol/launch-rules.ts";
 import type { SessionTarget } from "../protocol/live-session.ts";
 import type { PaneDirection, PaneResized } from "../protocol/pane-layout.ts";
@@ -9,6 +10,7 @@ import type { ClientMessage, PendingMessage, ServerFeature, ServerMessage } from
 import { OvisChannel } from "./channel.ts";
 import { OvisError, assertKnownKeys, toOvisError } from "./errors.ts";
 import {
+  assertValidMachineId,
   type OvisTransport,
   machinePath,
   readSnapshot,
@@ -267,9 +269,6 @@ export function createTerminalsApi(transport: OvisTransport, machineId?: string)
       if (options !== undefined) {
         assertKnownKeys(options as unknown as Record<string, unknown>, READ_KEYS, "terminals.read");
       }
-      const query = new URLSearchParams({ pane_id: paneId });
-      if (options?.source !== undefined) query.set("source", options.source);
-      if (options?.format !== undefined) query.set("format", options.format);
       if (options?.lines !== undefined) {
         if (!Number.isInteger(options.lines) || options.lines < 0) {
           throw new OvisError({
@@ -278,11 +277,8 @@ export function createTerminalsApi(transport: OvisTransport, machineId?: string)
             message: "lines must be a non-negative integer.",
           });
         }
-        query.set("lines", String(options.lines));
       }
-      const init: RequestInit = { method: "GET", ...(options?.signal !== undefined ? { signal: options.signal } : {}) };
-      const body = await requestJson<{ read: PaneReadResult }>(transport, `${pathOf("/api/pane/read")}?${query.toString()}`, init);
-      return body.read;
+      return readTranscript((path, init) => requestJson(transport, path, init), assertValidMachineId(machineId ?? "local"), paneId, options ?? {});
     };
 
     const keys = (

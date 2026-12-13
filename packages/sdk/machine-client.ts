@@ -1,3 +1,4 @@
+import { readMachineRoster } from "./roster.ts";
 import type { MachineRoster } from "../protocol/machines.ts";
 import { type AgentsApi, createAgentsApi } from "./agents.ts";
 import { OvisError, assertKnownKeys, toOvisError } from "./errors.ts";
@@ -95,15 +96,8 @@ export function createMachinesApi(deps: MachineClientFactoryDeps): MachinesApi {
       if (options !== undefined) {
         assertKnownKeys(options as unknown as Record<string, unknown>, LIST_KEYS, "machines.list");
       }
-      const query = new URLSearchParams();
-      if (options?.verifySourceBoot !== undefined) {
-        query.set("verify_source_boot", assertValidMachineId(options.verifySourceBoot));
-      }
-      if (options?.compact === true) query.set("compact", "1");
-      const qs = query.toString();
-      const path = qs.length > 0 ? `/api/machines?${qs}` : "/api/machines";
-      const init: RequestInit = { method: "GET", ...(options?.signal !== undefined ? { signal: options.signal } : {}) };
-      return requestJson<MachineRoster>(deps.transport, path, init);
+      if (options?.verifySourceBoot !== undefined) assertValidMachineId(options.verifySourceBoot);
+      return readMachineRoster((url, init) => requestJson(deps.transport, url, init), options ?? {});
     },
     get,
     async fanout<T>(

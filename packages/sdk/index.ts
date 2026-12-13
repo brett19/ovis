@@ -1,3 +1,4 @@
+import { createHostClient } from "./host.ts";
 import { OvisError, assertKnownKeys } from "./errors.ts";
 import { eventScope } from "./events.ts";
 import { type FapLink, type FapLinkMode, createFapLink } from "./fap-client.ts";
@@ -23,6 +24,7 @@ export type OvisClientOptions = OvisClientTransportOptions | OvisClientHttpOptio
 export interface OvisClient extends AsyncDisposable, Omit<MachineClient, "id" | "fapLink"> {
   readonly transport: OvisTransport;
   readonly fapMode: FapLinkMode;
+  readonly host: ReturnType<typeof createHostClient>;
   readonly machines: MachinesApi;
   machine(id: string): MachineClient;
   fapLink(machineId?: string, mode?: FapLinkMode): FapLink;
@@ -149,6 +151,7 @@ export function createOvisClient(options: OvisClientOptions): OvisClient {
   return {
     transport,
     fapMode: defaultFapMode,
+    host: createHostClient(transport),
     machines,
     machine: (id: string) => machines.get(id),
     agents: local.agents,
@@ -384,3 +387,7 @@ export type {
   WorktreeRemoved,
 } from "../protocol/workspace-lifecycle.ts";
 export type { SessionTarget } from "../protocol/live-session.ts";
+export { createHostClient, type HostHttpOptions, ApiError } from "./host.ts";
+export { OvisChannel, type OvisChannelHandlers, type OvisFrameHandler } from "./channel.ts";
+export { keepEventSource, type OvisEventSourceHandlers, STREAM_REOPEN_MS, STREAM_REOPEN_MAX_MS } from "./event-source.ts";
+export type { PanePromptResponse, PromptAnswer } from "../protocol/pane-prompt.ts";

@@ -44,3 +44,7 @@ export type { PaneModelChanged, PaneModelState } from "../protocol/pane-model.ts
 export type { SessionHistoryAgent, SessionHistoryResponse, SessionResumeResponse } from "../protocol/session-history.ts";
 export type { SlashCommand } from "../protocol/slash-commands.ts";
 export type { SessionTarget } from "../protocol/live-session.ts";
+export { createHostClient, type HostHttpOptions, ApiError } from "./host.ts";
+export { OvisChannel, type OvisChannelHandlers, type OvisFrameHandler } from "./channel.ts";
+export { keepEventSource, type OvisEventSourceHandlers, STREAM_REOPEN_MS, STREAM_REOPEN_MAX_MS } from "./event-source.ts";
+export type { PanePromptResponse, PromptAnswer } from "../protocol/pane-prompt.ts";

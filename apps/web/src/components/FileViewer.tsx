@@ -41,6 +41,7 @@ import { useSettings } from "../lib/settings.ts";
 import { readFilePreviewText, SOURCE_PREVIEW_LINES, type FilePreviewText } from "../lib/filePreviewText.ts";
 import { readerHref } from "../lib/fileReader.ts";
 import type { FilePresentation } from "../lib/filePresentation.ts";
+import { apiFetch } from "../lib/host.ts";
 import { getTransport } from "../lib/transport.ts";
 import { useResourceUrl, useResourceUrlState } from "../lib/useResourceUrl.ts";
 import { RelayResourceTooLargeError } from "../lib/relay/resources.ts";
@@ -224,7 +225,7 @@ export function FileViewer({ path: asked, paneId, onClose, onOpen, keyboardActiv
       let preparing = false;
       deadline = setTimeout(() => abort.abort(), budget.timeoutMs);
       try {
-        const response = await getTransport().fetch(fileUrl(next.path, paneId), { signal: abort.signal, headers: { range: `bytes=0-${shareText ? SAVE_MAX_BYTES : budget.bytes - 1}` } });
+        const response = await apiFetch(fileUrl(next.path, paneId), { signal: abort.signal, headers: { range: `bytes=0-${shareText ? SAVE_MAX_BYTES : budget.bytes - 1}` } });
         if (!response.ok && !(response.status === 416 && response.headers.get("content-range")?.trim() === "bytes */0")) {
           if (response.headers.get("content-type")?.includes("application/json")) throw await errorFrom(fileUrl(next.path, paneId), response);
           await response.body?.cancel();

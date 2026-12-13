@@ -1,7 +1,7 @@
 import { useEffect, useReducer, useRef, useState } from "react";
 
 import type { Machine } from "../../../../../packages/protocol/machines.ts";
-import { apiFetch } from "../api-request-id.ts";
+import { apiFetch } from "../host.ts";
 import { pcAccountStatus } from "./join.ts";
 import { accountNow, AccountService } from "../../../../../packages/account/service.ts";
 import { SignedOutError } from "../../../../../packages/account/service-wire.ts";
