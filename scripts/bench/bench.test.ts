@@ -116,6 +116,15 @@ describe("a run's result", () => {
     expect(page).not.toContain("| speed.");
   });
 
+  it("shows the numbers of a failed dimension and of a rejected run, and judges none of them", () => {
+    const measured = { metrics: { "correctness.wrong_approvals.pi": single(0) }, unmeasured: [] };
+    const failed = summaryMarkdown(result({ correctness: recordOf([measured, { metrics: {}, unmeasured: [], failed: [{ id: "correctness", reason: "a script stopped" }] }], 1) }));
+    expect(failed).toContain("| correctness.wrong_approvals.pi | 0 count | 0 count | 1 | 0 count | not counted |");
+    const loaded = summaryMarkdown(result({ correctness: { status: "ok", ...measured } }, 9));
+    expect(loaded).toContain("| correctness.wrong_approvals.pi | 0 count | 0 count | 1 | 0 count | not counted |");
+    expect(`${failed}${loaded}`).not.toContain("| meets |");
+  });
+
   it("says in its first lines that a loaded run is no measurement", () => {
     expect(summaryMarkdown(result({}, 9))).toContain("REJECTED");
     expect(summaryMarkdown(result({}))).not.toContain("REJECTED");
@@ -158,10 +167,10 @@ describe("a pair", () => {
 
   it("decides the gate where pairs were measured, whatever the runs' own medians did under load", () => {
     const entry = { median: 150, p95: 170, spreadPercent: 60, spreadAbsolute: 90 };
-    expect(stable(entry)).toBe(false);
-    expect(stable({ ...entry, paired: pairedNoise([pair(100, 103), pair(200, 196)]) })).toBe(true);
-    expect(stable({ ...entry, paired: pairedNoise([pair(100, 115)]) })).toBe(false);
-    expect(stable({ ...entry, spreadPercent: 2, paired: pairedNoise([pair(100, 101, [5, 40])]) })).toBe(false);
+    expect(stable(entry, "ms")).toBe(false);
+    expect(stable({ ...entry, paired: pairedNoise([pair(100, 103), pair(200, 196)]) }, "ms")).toBe(true);
+    expect(stable({ ...entry, paired: pairedNoise([pair(100, 115)]) }, "ms")).toBe(false);
+    expect(stable({ ...entry, spreadPercent: 2, paired: pairedNoise([pair(100, 101, [5, 40])]) }, "ms")).toBe(false);
   });
 
   it("is shown beside its metric, and one whose load changed is said not to count", () => {
@@ -181,8 +190,16 @@ describe("a baseline", () => {
     expect(baseline.metrics["speed.typing_echo.dom"]).toEqual({ median: 42, p95: 43, gate: "stable", spreadPercent: 4.76, spreadAbsolute: 2 });
     expect(baseline.metrics["correctness.wrong_sends.codex"]?.gate).toBe("stable");
     const moved = baselineOf([run(40, 0), run(60, 1)], "2026-12-14");
-    expect(stable(moved.metrics["speed.typing_echo.dom"]!)).toBe(false);
-    expect(stable(moved.metrics["correctness.wrong_sends.codex"]!)).toBe(false);
+    expect(moved.metrics["speed.typing_echo.dom"]?.gate).toBe("noisy");
+    expect(moved.metrics["correctness.wrong_sends.codex"]?.gate).toBe("noisy");
+  });
+
+  it("lets a count move by nothing, and any other value by no more than rounding or the limit", () => {
+    expect(stable({ spreadPercent: 5.13, spreadAbsolute: 1 }, "count")).toBe(false);
+    expect(stable({ spreadPercent: 0, spreadAbsolute: 0 }, "count")).toBe(true);
+    expect(stable({ spreadPercent: 200, spreadAbsolute: 0.01 }, "percent")).toBe(true);
+    expect(stable({ spreadPercent: null, spreadAbsolute: 1 }, "percent")).toBe(false);
+    expect(stable({ spreadPercent: 5.13, spreadAbsolute: 1 }, "ms")).toBe(true);
   });
 
   it("takes no run that was rejected for load", () => {

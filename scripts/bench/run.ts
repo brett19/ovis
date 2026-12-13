@@ -69,13 +69,14 @@ export function recordOf(parts: readonly DimensionResult[], seconds: number): Di
 async function runDimension(dimension: Dimension, options: DimensionOptions): Promise<DimensionRecord> {
   const started = performance.now();
   const seconds = (): number => Math.round((performance.now() - started) / 100) / 10;
+  const parts: DimensionResult[] = [];
   try {
-    const parts: DimensionResult[] = [];
     for (const script of SCRIPTS[dimension]) parts.push(await runScript(script, options));
-    return recordOf(parts, seconds());
   } catch (error) {
-    return { status: "error", seconds: seconds(), error: error instanceof Error ? error.message : String(error) };
+    // a script that failed costs the dimension its "ok", not the measurements the earlier scripts finished
+    parts.push({ metrics: {}, unmeasured: [], failed: [{ id: dimension, reason: error instanceof Error ? error.message : String(error) }] });
   }
+  return recordOf(parts, seconds());
 }
 
 async function main(): Promise<number> {
@@ -84,12 +85,14 @@ async function main(): Promise<number> {
     "max-load": { type: "string" }, "shots-baseline": { type: "string" }, base: { type: "string" },
   } });
   const only = parseOnly(values.only);
+  const runs = Number(values.runs);
+  if (!Number.isInteger(runs) || runs < 1) throw new Error(`--runs takes a positive whole number, not ${values.runs}`);
   // no limit unless one is asked for: a shared machine is never quiet, and a paired run does not need it to be
   const limit = values["max-load"] === undefined ? null : Number(values["max-load"]);
   if (limit !== null && (!Number.isFinite(limit) || limit < 0)) throw new Error(`--max-load takes a number that is not negative, not ${values["max-load"]}`);
   const out = values.out ?? join(tmpdir(), `ovis-bench-${Date.now()}`);
   mkdirSync(out, { recursive: true });
-  const options: DimensionOptions = { runs: Number(values.runs), out, shotsBaseline: values["shots-baseline"] ?? null, base: values.base === undefined ? null : resolve(values.base) };
+  const options: DimensionOptions = { runs, out, shotsBaseline: values["shots-baseline"] ?? null, base: values.base === undefined ? null : resolve(values.base) };
   const startedAt = new Date().toISOString();
   const averageBefore = load1();
   const first = await busyNow();

@@ -12,7 +12,8 @@ export const WARMUP = 5;
 export const TABS_MANY = 22;
 const FLOOD_LINES = 50_000;
 const FLOOD_MEGABYTES = (FLOOD_LINES * 80) / 1_000_000;
-const FLOOD_RUNS = 5;
+/** Five rounds left same-code pairs up to a third apart; a flood is short, so more of them cost little. */
+const FLOOD_RUNS = 15;
 const WAIT = { timeout: 30_000 } as const;
 const A = "TAB_A_READY>";
 const B = "TAB_B_READY>";
@@ -26,6 +27,7 @@ export interface Scene {
   readonly tabA: string;
   readonly tabB: string;
   readonly runs: number;
+  readonly renderer: Renderer;
 }
 
 /** Until the line being typed in the current pane reads exactly `line`. */
@@ -149,7 +151,8 @@ export const coldPaint: Action = (scene) => Promise.resolve({
     try {
       await fresh.goto(scene.url, { waitUntil: "commit" });
       // the page's clock starts at its navigation, so the time a frame was produced at is the time since then
-      return { cold_first_paint: await fresh.evaluate((wanted) => window.__ovisBench.shown((shown) => shown.rows.some((row) => row.includes(wanted)), 0, 30_000), A) };
+      // a fresh page can fall back to another renderer than the scene's first page drew with: only a frame of the asked one counts
+      return { cold_first_paint: await fresh.evaluate(({ wanted, renderer }) => window.__ovisBench.shown((shown) => shown.renderer === renderer && shown.rows.some((row) => row.includes(wanted)), 0, 30_000), { wanted: A, renderer: scene.renderer }) };
     } finally {
       await fresh.close();
     }
@@ -272,7 +275,7 @@ export function withScene<T>(ask: SceneAsk, run: (scene: Scene | { readonly reas
       await runInPane(page, `clear; seq 1 25 | sed 's/^/LINE_B_/'; PS1='${B} '`, B);
       await selectTab(page, tabA);
       await atLine(page, A);
-      return await run({ stack, context, page, url, workspace: first.workspace_id, tabA, tabB, runs: ask.runs });
+      return await run({ stack, context, page, url, workspace: first.workspace_id, tabA, tabB, runs: ask.runs, renderer });
     } finally {
       await context.close();
     }

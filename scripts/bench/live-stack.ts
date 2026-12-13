@@ -59,7 +59,9 @@ function follow(host: Bun.Subprocess<"ignore", "pipe", "inherit">): { origin: Pr
  * checkout whose host runs and whose web client is built and served: this one, or a base tree measured beside it.
  */
 export async function withLiveStack<T>(label: string, run: (stack: LiveStack) => Promise<T>, tree: string = repo): Promise<T> {
-  const dist = await ensureBuiltClient(label, { root: tree });
+  // A client named to this run (OVIS_TEST_CLIENT_DIR, OVIS_ASSETS) is this tree's: another tree is always built, or the
+  // pair would serve one client from both hosts and could not show a client-side difference.
+  const dist = await ensureBuiltClient(label, tree === repo ? { root: tree } : { root: tree, env: { ...process.env, OVIS_TEST_CLIENT_DIR: undefined, OVIS_ASSETS: undefined } });
   const bin = hcBin();
   const scratch = mkdtempSync(join("/tmp", "ob-"));
   const folder = coreFolder(scratch);
@@ -70,6 +72,8 @@ export async function withLiveStack<T>(label: string, run: (stack: LiveStack) =>
   mkdirSync(join(scratch, "ovis-state"), { mode: 0o700 });
   const core = new IsolatedCore(bin, folder);
   let host: Bun.Subprocess<"ignore", "pipe", "inherit"> | null = null;
+  let left: string | null = null;
+  let result: T;
   try {
     await core.start();
     host = Bun.spawn([process.execPath, join(tree, "apps", "host", "index.ts")], {
@@ -96,7 +100,7 @@ export async function withLiveStack<T>(label: string, run: (stack: LiveStack) =>
         return (await response.json() as { snapshot: Snapshot }).snapshot;
       },
     };
-    return await run(stack);
+    result = await run(stack);
   } finally {
     if (host !== null) {
       if (host.exitCode === null) host.kill("SIGTERM");
@@ -110,6 +114,12 @@ export async function withLiveStack<T>(label: string, run: (stack: LiveStack) =>
     console.error(`[bench] CLEANUP ${label}: core ${JSON.stringify(report)}`);
     if (report.rootGone) rmSync(scratch, { recursive: true, force: true });
     else console.error(`[bench] CLEANUP ${label}: kept ${scratch}, the core may still be running`);
-    if (!stoppedCleanly(report)) console.error(`[bench] CLEANUP ${label}: the core did not stop cleanly`);
+    if (!stoppedCleanly(report)) {
+      left = `${label}: the herdr-core did not stop cleanly (${JSON.stringify(report)}); its folder ${scratch} is ${report.rootGone ? "removed" : "kept"}`;
+      console.error(`[bench] CLEANUP ${left}`);
+    }
   }
+  // what is left running would load the machine under the next measurement, so this one does not count
+  if (left !== null) throw new Error(left);
+  return result;
 }

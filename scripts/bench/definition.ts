@@ -57,7 +57,7 @@ export const METRICS: readonly MetricDefinition[] = [
   },
   {
     id: "chat.declared_share.{harness}", dimension: "chat", unit: "percent", direction: "higher", target: { kind: "exact", value: 100 },
-    procedure: "The harness's built-in command catalog as the host builds it for an empty home and folder: the share of commands whose form typed without an argument has an ending Chat knows (sent as data on the agent's own channel, an effect the host reads back, or a dialog shown as a card). This is what the catalog declares, not an executed result.",
+    procedure: "The harness's built-in command catalog as the host builds it for an empty home and folder: the share of commands whose form typed without an argument has an ending Chat knows (sent as data on the agent's own channel, an effect the host reads back, a dialog shown as a card, or a dialog Chat opens itself in place of sending, as Earlier sessions for /resume). This is what the catalog declares, not an executed result.",
     why: "A command the user must finish in the terminal breaks the promise that a conversation can be driven from Chat.",
   },
   {
@@ -92,7 +92,7 @@ export const METRICS: readonly MetricDefinition[] = [
   },
   {
     id: "speed.flood_browser_cpu.{renderer}", dimension: "speed", unit: "ms/MB", direction: "lower", target: { kind: "baseline", tolerancePercent: 10 },
-    procedure: `${SPEED_STACK} The pane prints 4 MB of 80-column lines. The page's main-thread task time (CDP TaskDuration) from Enter to the end marker's frame, divided by the megabytes printed; 5 repetitions after 1 warm-up.${SOFTWARE_GPU}`,
+    procedure: `${SPEED_STACK} The pane prints 4 MB of 80-column lines. The page's main-thread task time (CDP TaskDuration) from Enter to the end marker's frame, divided by the megabytes printed; 15 repetitions after 1 warm-up.${SOFTWARE_GPU}`,
     why: "An agent that prints a lot must not freeze the page that shows it.",
   },
   {

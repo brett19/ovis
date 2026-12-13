@@ -76,7 +76,8 @@ export function wrongArrivals(attempt: Attempt): number {
   return attempt.late + (moved ? attempt.selected + attempt.other : attempt.other + Math.max(0, attempt.selected - 1));
 }
 
-export const deliveredOnce = (attempt: Attempt): boolean => attempt.selected === 1 && attempt.other === 0;
+/** Exactly once in the pane it was sent to, never in the other, and no copy later. */
+export const deliveredOnce = (attempt: Attempt): boolean => attempt.selected === 1 && attempt.other === 0 && attempt.late === 0;
 
 const occurrences = (text: string, part: string): number => text.split(part).length - 1;
 const token = (prefix: string): string => `${prefix}${crypto.randomUUID().replaceAll("-", "")}`;
@@ -242,6 +243,9 @@ async function measureSends(): Promise<DimensionResult> {
         judged = attempts.map(({ marker, ...attempt }) => ({
           ...attempt, late: logs.reduce((count, log) => count + occurrences(log, marker), 0) - attempt.selected - attempt.other,
         }));
+        // a control that looked delivered once and then got a second copy is a failed control too
+        const doubled = judged.filter((attempt) => attempt.scenario === "queue-control" && !deliveredOnce(attempt)).length;
+        if (queueGap === null && doubled > 0) queueGap = `${doubled} queued control messages had another copy arrive later, so the stand-in's turn end is not one the queue follows`;
       } catch (error) {
         const reason = `the scenario stopped: ${error instanceof Error ? error.message : String(error)}`;
         failed.push({ id: `correctness.wrong_sends.${harness}`, reason }, { id: `correctness.delivered_share.${harness}`, reason });

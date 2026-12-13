@@ -16,7 +16,8 @@ import { single, type Summary } from "./stats.ts";
  * How a command typed without an argument ends, as the catalog and the drivers declare it:
  * - `data`: sent on the agent's own channel, whose answer is the result;
  * - `effect`: needs nothing more from the user, and the host reads its effect back;
- * - `dialog`: opens a dialog the catalog names, which Chat shows as a card;
+ * - `dialog`: opens a dialog the catalog names, which Chat shows as a card, or one Chat opens itself in place of
+ *   sending (Earlier sessions for a bare `/resume`, which the host withholds from the pane for that reason);
  * - `terminal`: Chat refuses it, because it opens the agent's own picker;
  * - `unknown`: typed into the terminal with no known ending.
  */
@@ -25,7 +26,9 @@ const KNOWN: readonly Ending[] = ["data", "effect", "dialog"];
 
 export function endingOf(agent: Harness, command: SlashCommand, catalog: SlashCommand[], pane: HerdrPane): Ending {
   const text = `/${command.name}`;
-  if (commandSendFrom(pane, agent, catalog, text)?.terminalRequired === true) return "terminal";
+  const send = commandSendFrom(pane, agent, catalog, text);
+  if (send?.withheld === true) return "dialog";
+  if (send?.terminalRequired === true) return "terminal";
   if (agentDriver(agent).commands?.route(command.name, text) != null) return "data";
   const bare = command.forms?.find((form) => form.match === "bare");
   if (bare?.interaction === "none") return "effect";

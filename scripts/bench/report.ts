@@ -3,7 +3,7 @@
 // `--baseline <file>` also writes the middle values as the baseline later runs are held to.
 import { readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
-import { definitionOf, DIMENSIONS, meetsTarget, targetText, type Dimension, type DimensionRecord, type Pair } from "./definition.ts";
+import { definitionOf, DIMENSIONS, meetsTarget, targetText, type Dimension, type DimensionRecord, type MetricDefinition, type Pair } from "./definition.ts";
 import type { Commit, LoadRecord, Machine } from "./machine.ts";
 import { median, round, spread, type Summary } from "./stats.ts";
 
@@ -44,10 +44,14 @@ export interface BaselineMetric {
 
 /** Repeated runs agree closely enough for a gate when their medians lie within this much of each other. */
 export const STABLE_SPREAD_PERCENT = 10;
+/** A range this small is rounding, not movement: results keep two decimals. */
+export const NEGLIGIBLE_SPREAD = 0.05;
 
 const TITLES: Readonly<Record<Dimension, string>> = { correctness: "Correctness", chat: "Chat completeness", speed: "Speed", calm: "UI calm" };
 
-function verdict(id: string, summary: Summary): string {
+/** `counted`: the dimension ran to its end on a run that was not rejected. A number from any other run is shown, never judged. */
+function verdict(id: string, summary: Summary, counted: boolean): string {
+  if (!counted) return "not counted";
   const definition = definitionOf(id);
   if (definition === undefined) return "undefined metric";
   const met = meetsTarget(definition.target, summary);
@@ -74,7 +78,7 @@ export function summaryMarkdown(result: BenchResult): string {
       for (const [id, summary] of metrics) {
         const definition = definitionOf(id);
         const unit = definition?.unit ?? "";
-        lines.push(`| ${id} | ${summary.median} ${unit} | ${summary.p95} ${unit} | ${summary.n} | ${definition ? targetText(definition.target, unit) : "?"} | ${verdict(id, summary)} |`);
+        lines.push(`| ${id} | ${summary.median} ${unit} | ${summary.p95} ${unit} | ${summary.n} | ${definition ? targetText(definition.target, unit) : "?"} | ${verdict(id, summary, record.status === "ok" && !load.rejected)} |`);
       }
     }
     const pairs = Object.entries(record.paired ?? {});
@@ -142,7 +146,7 @@ export function baselineOf(results: readonly BenchResult[], recorded: string): B
     const { percent, absolute } = spread(summaries.map((summary) => summary.median));
     const paired = pairs.get(id);
     const noise = { spreadPercent: percent, spreadAbsolute: absolute, ...(paired === undefined ? {} : { paired: pairedNoise(paired) }) };
-    metrics[id] = { median: round(median(summaries.map((summary) => summary.median))), p95: round(median(summaries.map((summary) => summary.p95))), gate: stable(noise) ? "stable" : "noisy", ...noise };
+    metrics[id] = { median: round(median(summaries.map((summary) => summary.median))), p95: round(median(summaries.map((summary) => summary.p95))), gate: stable(noise, definitionOf(id)?.unit) ? "stable" : "noisy", ...noise };
   }
   return { schema: 1, commit: first.commit, machine: first.machine, runs: results.length, recorded, metrics };
 }
@@ -150,14 +154,15 @@ export function baselineOf(results: readonly BenchResult[], recorded: string): B
 /**
  * Whether a baseline's metric is steady enough for a gate. Where pairs were measured, they decide: every steady pair of
  * two trees with the same product code must lie within the limit, and there must be one. Elsewhere the runs' own
- * medians decide: a count that stayed put is steady, a value that moved more than the limit is not.
+ * medians decide: a count must not move at all; any other value may move within the limit, or by no more than rounding.
  */
-export function stable(entry: Pick<BaselineMetric, "spreadPercent" | "spreadAbsolute" | "paired">): boolean {
+export function stable(entry: Pick<BaselineMetric, "spreadPercent" | "spreadAbsolute" | "paired">, unit: MetricDefinition["unit"] | undefined): boolean {
   if (entry.paired !== undefined) {
     if (entry.paired.pairs === 0) return false;
     return entry.paired.worstPercent === null ? entry.paired.worstDifference === 0 : entry.paired.worstPercent <= STABLE_SPREAD_PERCENT;
   }
-  return entry.spreadPercent === null ? entry.spreadAbsolute === 0 : entry.spreadPercent <= STABLE_SPREAD_PERCENT;
+  if (unit === "count") return entry.spreadAbsolute === 0;
+  return entry.spreadAbsolute <= NEGLIGIBLE_SPREAD || (entry.spreadPercent !== null && entry.spreadPercent <= STABLE_SPREAD_PERCENT);
 }
 
 export function noiseMarkdown(baseline: Baseline): string {

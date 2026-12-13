@@ -57,7 +57,8 @@ another.
 
 The catalog the host builds for an empty home and folder is read with no agent running. A command typed without an
 argument has a known ending when it goes as data on the agent's own channel, when its effect is one the host reads
-back, or when it opens a dialog the catalog names. This scores what the catalog declares. It does not run the commands.
+back, when it opens a dialog the catalog names, or when Chat opens a dialog of its own in place of sending it (Earlier
+sessions for `/resume`). This scores what the catalog declares. It does not run the commands.
 
 ### Speed
 
@@ -76,9 +77,9 @@ counted on the screenshot. Given `--shots-baseline <folder>`, each screenshot is
   Codex, Claude Code, Pi or agy does with it. A wrong send here means the host typed a message whose sender had read
   another conversation; whether the browser would have stopped it first is not exercised. A stand-in does not end a
   turn the way a real agent does, so the queue scenario is reported as not measured wherever its control fails; a
-  valid reading needs the recorded screens and transcripts the host's own queue tests use. A Codex send that names its conversation needs Codex's own server, so
-  its delivered share is reported as not measured. Codex's and agy's approvals do not pass through the hub and are
-  reported as not measured too.
+  valid reading needs the recorded screens and transcripts the host's own queue tests use. A Codex send that names its
+  conversation needs Codex's own server, so its delivered share is reported as not measured. Codex's and agy's
+  approvals do not pass through the hub and are reported as not measured too.
 - **Declared, not observed.** Chat completeness reads the catalog's own description of each command. A catalog entry
   that is wrong makes the score wrong with it.
 - **A software GPU.** A headless machine draws WebGL2 on the CPU, which costs several times what a real GPU does. The
@@ -86,27 +87,27 @@ counted on the screenshot. Given `--shots-baseline <folder>`, each screenshot is
 - **One screen each.** UI calm looks at two pages of a seeded demo. It does not see a banner that only a real update,
   a lost connection or a new device would raise.
 
-Whatever v1 does not measure is listed under its dimension with the reason. A scenario that stops fails its dimension,
-and what the other scenarios measured is still reported. A dimension that failed, was skipped or was rejected for load
-is named so and never counted as meeting a target.
+Whatever v1 does not measure is listed under its dimension with the reason. A scenario or a script that stops fails
+its dimension, and what the others measured is still reported, marked as not counted. A dimension that failed, was
+skipped or was rejected for load is named so and never counted as meeting a target.
 
 ## Measuring
 
 Correctness, chat completeness and UI calm are counts: the machine's load does not move them. Speed is time, and a
 shared machine is never quiet, so a time taken alone says as much about the machine as about the tree.
 
-- **Compare speed in pairs.** `--base <tree>` names another checkout, such as the commit a branch left `main` at,
-  set up as this one is: its dependencies installed, and the Rust PTY host installed in both or in neither (a run
-  where only one side has it fails, since that compares two terminal paths). Both trees are then up at once and take turns sample by sample (base, this, this,
-  base, ...), so the machine's other work falls on both alike. The result holds each side's numbers and, as the
-  thing that counts, the difference within each pair. Each side records how many tasks were running on the machine
-  as each of its samples began, and a pair whose two sides saw a very different machine (the middles of those
-  readings apart by more than half, and by more than three tasks) is marked as not counting.
+- **Compare speed in pairs.** `--base <tree>` names another checkout, such as the commit a branch left `main` at, set
+  up as this one is: its dependencies installed, and the Rust PTY host installed in both or in neither (a run where
+  only one side has it fails, since that compares two terminal paths). Both trees are then up at once and take turns
+  sample by sample (base, this, this, base, ...), so the machine's other work falls on both alike. The result holds
+  each side's numbers and, as the thing that counts, the difference within each pair. Each side records how many tasks
+  were running on the machine as each of its samples began, and a pair whose two sides saw a very different machine
+  (the middles of those readings apart by more than half, and by more than three tasks) is marked as not counting.
 - **A run alone is an absolute reading.** It is worth comparing only with runs from the same machine in the same
   state. Before each dimension and after the last, while none of its own processes are alive, a run reads how many
-  tasks are running (the middle of a second's readings) and records them beside the 1-minute load average, which
-  still holds the dimension that just ended. Given `--max-load <n>`, no dimension starts above that many running
-  tasks, and the run is marked rejected and exits 4; that is for a machine reserved for the measurement.
+  tasks are running (the middle of a second's readings) and records them beside the 1-minute load average, which still
+  holds the dimension that just ended. Given `--max-load <n>`, no dimension starts above that many running tasks, and
+  the run is marked rejected and exits 4; that is for a machine reserved for the measurement.
 - Every scenario runs on a herdr-core or herdr session, a home, a state folder and a browser profile of its own, with
   the account service and telemetry off. It reaches no session, account or server the person at the machine uses, and
   stops what it started by the process it recorded.
@@ -125,6 +126,7 @@ differences inside the steady pairs. When both trees hold the same product code 
 the method: the smallest change one paired run can show.
 
 A metric is called stable when every steady pair of two same-code trees lies within 10%, or, where no pairs were
-measured, when the runs themselves stay within 10% of each other; a count must not move at all. The baseline records
+measured, when the runs themselves stay within 10% of each other or differ by no more than rounding; a count must not
+move at all. The baseline records
 that mark for each metric as `gate`, and only a stable metric is a candidate for a gate. A baseline is one commit
 measured on one machine: runs of several are refused.

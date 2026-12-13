@@ -2,12 +2,12 @@
 // Chat and as Terminal, at a desktop and a phone size, in light and dark; each page is measured in place and
 // photographed. The screenshots go to <out>/shots, and are compared with a baseline's when one is given.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type { BrowserContext, Page } from "playwright-core";
 import panes from "../../apps/web/site/demo/fixtures/panes.json";
 import { waitForAnimations } from "../browser-page.ts";
 import { withDemoBrowser } from "../demo-browser.ts";
-import { SURFACES, THEMES, type DimensionResult, type Surface } from "./definition.ts";
+import { SURFACES, THEMES, type DimensionResult, type Gap, type Surface } from "./definition.ts";
 import { dimensionOptions, printDimension } from "./dimension.ts";
 import { single, type Summary } from "./stats.ts";
 
@@ -94,10 +94,13 @@ async function countPixels({ shot, baseline, accent, tolerance }: { shot: string
 
 const viewOf = (surface: Surface): "chat" | "terminal" => surface.startsWith("chat") ? "chat" : "terminal";
 
-/** Until the page shows its content: the conversation, or a terminal row that holds text (a pane with a cursor alone is no screen to judge). */
+/**
+ * Until the page shows its content: the conversation down to the turn the demo holds open (Chat mounts before its
+ * conversation is read, and a loading state is no screen to judge), or a terminal row that holds text.
+ */
 async function shown(page: Page, view: "chat" | "terminal"): Promise<void> {
   await page.locator(".conn-live").waitFor({ state: "attached" });
-  if (view === "chat") await page.locator(".terminal-stack.is-chat").first().waitFor();
+  if (view === "chat") await page.locator(".pane-frame.is-current [data-chat-row] .work-block.is-live").first().waitFor();
   else await page.waitForFunction(() => [...document.querySelectorAll(".pane-frame.is-current .ghostty-row")].some((row) => (row.textContent ?? "").trim() !== ""));
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
   await waitForAnimations(page);
@@ -105,9 +108,12 @@ async function shown(page: Page, view: "chat" | "terminal"): Promise<void> {
 
 async function measureCalm(out: string, shotsBaseline: string | null): Promise<DimensionResult> {
   const shots = join(out, "shots");
+  // the baseline's files are read after this run's are written: the same folder would compare each picture with itself
+  if (shotsBaseline !== null && resolve(shotsBaseline) === resolve(shots)) throw new Error(`--shots-baseline names this run's own screenshot folder (${shots}): give the folder of an earlier run, or another --out`);
   mkdirSync(shots, { recursive: true });
   const metrics: Record<string, Summary> = {};
-  const unmeasured: { id: string; reason: string }[] = [];
+  const unmeasured: Gap[] = [];
+  const failed: Gap[] = [];
   const details: Record<string, unknown> = {};
   // the demo's agents stay where their script starts them, so two runs photograph the same screen
   await withDemoBrowser({ tempPrefix: "ovis-bench-calm-", beforeTransport: "<script>window.__ovisDemoHoldTurn = true;</script>" }, async (demo) => {
@@ -117,7 +123,8 @@ async function measureCalm(out: string, shotsBaseline: string | null): Promise<D
       const layouts: Layout[] = [];
       for (const theme of THEMES) {
         const name = `${surface}.${theme}`;
-        await demo.openPage({
+        // a page that fails costs its own metrics, not the ones already measured
+        const opened = demo.openPage({
           // one agent's pane as Chat and as Terminal: the demo's shell pane starts with nothing on it
           url: `${demo.baseUrl}?pane=${encodeURIComponent(panes.api)}&view=${view}&server=core`, theme, timeoutMs: 30_000,
           ...(phone ? { phone: true } : { viewport: { width: 1440, height: 900 } }),
@@ -139,12 +146,21 @@ async function measureCalm(out: string, shotsBaseline: string | null): Promise<D
           else unmeasured.push({ id: `calm.shot_changed_share.${name}`, reason: "no baseline screenshot was given (--shots-baseline)" });
           details[name] = { ...layout, screenshot: join(shots, `${name}.png`), ...(pixels.changedShare === null ? {} : { changedShare: pixels.changedShare }) };
         });
+        await opened.catch((error: unknown) => {
+          const reason = `the page stopped: ${error instanceof Error ? error.message : String(error)}`;
+          failed.push({ id: `calm.accent_share.${name}`, reason }, { id: `calm.shot_changed_share.${name}`, reason });
+        });
       }
-      metrics[`calm.banner_stack_px.${surface}`] = single(Math.max(...layouts.map((layout) => layout.bannerPx)));
-      metrics[`calm.chrome_rows.${surface}`] = single(Math.max(...layouts.map((layout) => layout.chromeRows)));
+      if (layouts.length === THEMES.length) {
+        metrics[`calm.banner_stack_px.${surface}`] = single(Math.max(...layouts.map((layout) => layout.bannerPx)));
+        metrics[`calm.chrome_rows.${surface}`] = single(Math.max(...layouts.map((layout) => layout.chromeRows)));
+      } else {
+        const reason = `only ${layouts.length} of its ${THEMES.length} pages were measured`;
+        failed.push({ id: `calm.banner_stack_px.${surface}`, reason }, { id: `calm.chrome_rows.${surface}`, reason });
+      }
     }
   });
-  return { metrics, unmeasured, details };
+  return { metrics, unmeasured, ...(failed.length > 0 ? { failed } : {}), details };
 }
 
 async function onBlankPage<T>(context: BrowserContext, run: (page: Page) => Promise<T>): Promise<T> {

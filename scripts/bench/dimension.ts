@@ -12,12 +12,13 @@ export interface DimensionOptions {
   readonly base: string | null;
 }
 
+/** Every option is set, an absent one to the empty string: a value left in the caller's environment must not reach a script the result says ran without it. */
 export function dimensionEnv(options: DimensionOptions): Record<string, string> {
   return {
     OVIS_BENCH_RUNS: String(options.runs),
     OVIS_BENCH_OUT: options.out,
-    ...(options.shotsBaseline === null ? {} : { OVIS_BENCH_SHOTS_BASELINE: options.shotsBaseline }),
-    ...(options.base === null ? {} : { OVIS_BENCH_BASE_TREE: options.base }),
+    OVIS_BENCH_SHOTS_BASELINE: options.shotsBaseline ?? "",
+    OVIS_BENCH_BASE_TREE: options.base ?? "",
   };
 }
 
