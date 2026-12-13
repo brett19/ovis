@@ -27,6 +27,7 @@ import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep, win
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import type { SessionHistoryAgent, SessionHistoryRow } from "../../../packages/protocol/protocol.ts";
+import { agentDriver } from "../agents/agent-driver.ts";
 import { agyUserText } from "../agents/agy/agy.ts";
 import { claudeProjectDir } from "../agents/claude/claude-store.ts";
 import { cmdSlug } from "../agents/cmd/cmd.ts";
@@ -58,10 +59,10 @@ const TITLE_CHARS = 200;
 const MESSAGE_CHARS = 2000;
 const BUSY_TIMEOUT_MS = 250;
 
-export const SESSION_HISTORY_AGENTS = ["claude", "codex", "pi", "omp", "gjc", "cmd", "omo", "opencode", "hermes", "grok", "agy", "devin"] as const satisfies readonly SessionHistoryAgent[];
+export { SESSION_HISTORY_AGENTS } from "../../../packages/protocol/session-history.ts";
 
 export function isSessionHistoryAgent(value: string): value is SessionHistoryAgent {
-  return (SESSION_HISTORY_AGENTS as readonly string[]).includes(value);
+  return agentDriver(value).history !== null;
 }
 
 export interface SessionHistoryOptions {

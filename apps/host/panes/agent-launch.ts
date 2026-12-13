@@ -2,7 +2,8 @@ import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync, t
 import { join } from "node:path";
 import { freeAgentName } from "./agent-name.ts";
 import { launchedAgents } from "./launched-agents.ts";
-import { isShellAgentKind, shellAgentExecutable, startShellAgent, type ShellAgentLocator } from "../agents/shell-agents.ts";
+import { agentDriver } from "../agents/agent-driver.ts";
+import { shellAgentExecutable, startShellAgent, type ShellAgentLocator } from "../agents/shell-agents.ts";
 import { cmdLauncher } from "../approvals/cmd.ts";
 import { HerdrError, paneGet, sessionSnapshot } from "../herdr/client.ts";
 import { ovisWriter, startAgent } from "../terminal/input-ledger.ts";
@@ -99,9 +100,9 @@ export function useApprovalHub(hub: ApprovalHub | null, probe: Probe = async () 
  * The launcher a Codex starts through on its own app server, or undefined for one that starts as before: only where the
  * runtime can run a launcher (herdr-core), on this PC, never on Windows, and for the versions it was measured on.
  */
-async function codexLauncher(kind: string, paneId: string, args: string[] | undefined, platform: string): Promise<string | undefined> {
-  if (kind !== "codex" || approvals?.codex == null || !capabilities().launcher || hcMachine() !== null || platform === "win32") return undefined;
-  return approvals.codex.launch(paneId, args, (await approvals.probe(kind))?.version ?? null) ?? undefined;
+async function codexLauncher(paneId: string, args: string[] | undefined, platform: string): Promise<string | undefined> {
+  if (approvals?.codex == null || !capabilities().launcher || hcMachine() !== null || platform === "win32") return undefined;
+  return approvals.codex.launch(paneId, args, (await approvals.probe("codex"))?.version ?? null) ?? undefined;
 }
 
 let aliasOf: (kind: string) => Promise<string | null> = async () => null;
@@ -116,13 +117,15 @@ export function readAgentAliases(read: (kind: string) => Promise<string | null>)
  * it checked, runtime-move-reopen.ts); a shell-started agent, whose start cannot name a socket, is refused there.
  */
 export async function agentLaunch(paneId: string, agent: AgentPayload, launched?: (pid: number) => void, locator?: ShellAgentLocator, options: { platform?: string; settingsDir?: string; home?: string; resumeLock?: ResumeLock; socket?: string } = {}): Promise<{ agent_started: true } | { agent_started: false; error: { code: string; message: string } }> {
+  const kind = agent.kind as string;
+  const { launch } = agentDriver(kind);
   let program: string | undefined;
   let resumeLock: ResumeLock | undefined;
   try {
-    const kind = agent.kind as string;
     const plain = agent.args as string[] | undefined;
-    const shell = isShellAgentKind(kind);
-    const coreCmd = kind === "cmd" && capabilities().launcher;
+    const shell = launch.shell;
+    const cmd = launch.launcher === "mod";
+    const coreCmd = cmd && capabilities().launcher;
     // another machine of the core: its path would be this PC's, and its start is never seen there (no pids)
     if (shell && hcMachine() !== null) return { agent_started: false, error: { code: "other_machine", message: `${kind} starts only on the PC that runs Ovis` } };
     if (shell && !coreCmd && options.socket !== undefined) return { agent_started: false, error: { code: "agent_pane_unsupported", message: `${kind} starts only in the herdr this server serves` } };
@@ -136,19 +139,19 @@ export async function agentLaunch(paneId: string, agent: AgentPayload, launched?
     if (coreCmd && coreCmdProgram === null) return { agent_started: false, error: { code: "agent_start_failed", message: `${kind} is not on this server's PATH or its login shell's` } };
     // an agent another machine of the core starts could not reach this PC's hub
     // a Claude's status line is the one its project's settings set, above the user's (apps/host/approvals/claude.ts)
-    const paneCwd = (): Promise<string | null> => kind === "claude" ? paneGet(paneId, socket).then((pane) => pane.cwd ?? null, () => null) : Promise.resolve(null);
+    const paneCwd = (): Promise<string | null> => !launch.shell && launch.projectSettings ? paneGet(paneId, socket).then((pane) => pane.cwd ?? null, () => null) : Promise.resolve(null);
     let args = plain;
     if (approvals !== null && approvals.hub.handles(kind) && hcMachine() === null) {
       const probe = await approvals.probe(kind);
       const cmdPath = capabilities().launcher && (options.platform ?? process.platform) !== "win32" ? probe?.executable : null;
-      args = approvals.hub.launchArgs(kind, paneId, plain, kind !== "cmd" || cmdPath ? probe?.version ?? null : null, await paneCwd());
-      if (kind === "cmd" && cmdPath && args?.[0] === "--mod" && args[1] && args.length === (plain?.length ?? 0) + 2) {
+      args = approvals.hub.launchArgs(kind, paneId, plain, !cmd || cmdPath ? probe?.version ?? null : null, await paneCwd());
+      if (cmd && cmdPath && args?.[0] === "--mod" && args[1] && args.length === (plain?.length ?? 0) + 2) {
         program = cmdLauncher(args[1], cmdPath, plain ?? []);
       }
     }
     if (shell && !coreCmd) {
       const shellOptions = locator ? { locator } : {};
-      const pid = kind === "dsh-tui" && args !== undefined
+      const pid = launch.effortFile && args !== undefined
         ? await startDshTui(paneId, args, shellOptions, options.home ?? userHome())
         : await startShellAgent(kind, paneId, args, shellOptions);
       if (pid !== null) launched?.(pid);
@@ -160,7 +163,7 @@ export async function agentLaunch(paneId: string, agent: AgentPayload, launched?
       // an agent only an alias names (#3727) starts by that file where the start line quotes the name, which no shell
       // expands as an alias; herdr types the name as it is. Without the Codex launcher, which starts `codex` by name.
       const aliased = program === undefined && coreCmdProgram === null && capabilities().launcher && hcMachine() === null ? await aliasOf(kind) : null;
-      if (aliased === null) program ??= await codexLauncher(kind, paneId, startArgs, options.platform ?? process.platform);
+      if (aliased === null && launch.launcher === "app-server") program = await codexLauncher(paneId, startArgs, options.platform ?? process.platform);
       // a Command Code started with the Ovis mod runs through its launcher (cmdLauncher) above
       const executable = program ?? coreCmdProgram ?? undefined;
       // herdr refuses a name another agent holds. Two creations at once can pick the same
@@ -194,8 +197,8 @@ export async function agentLaunch(paneId: string, agent: AgentPayload, launched?
     return { agent_started: true };
   } catch (error) {
     // a launcher that never ran: its folder goes, and Ovis stops waiting for its server
-    if (program !== undefined && agent.kind === "codex") approvals?.codex?.abandon(paneId, program);
-    if (program !== undefined && agent.kind === "cmd") approvals?.hub.forget(paneId);
+    if (program !== undefined && launch.launcher === "app-server") approvals?.codex?.abandon(paneId, program);
+    if (program !== undefined && launch.launcher === "mod") approvals?.hub.forget(paneId);
     return {
       agent_started: false,
       error: requestFault(error, "agent_start_failed"),

@@ -13,37 +13,14 @@ import { opencodeSessionOnScreen } from "../agents/opencode/opencode.ts";
 import { openCodePaneService } from "./opencode-native.ts";
 import { compactOpenCodeSession, openCodePermissionsRead, runOpenCodeCommand } from "../agents/opencode/opencode-service.ts";
 import type { CommandSend } from "./outcome.ts";
-import { openCodeTuiCommand } from "../skills/opencode.ts";
+import { agentDriver, type CommandDataRoute } from "../agents/agent-driver.ts";
 
-/**
- * A command a data route can carry: OpenCode 2's `/compact` or one of its server commands by name, the bare `/plan`
- * of a Codex on the server Ovis started for it, or OmO's `/efforts <level>` on its control socket.
- */
-export type CommandDataRoute = { agent: "opencode"; kind: "compact" } | { agent: "opencode"; kind: "command"; name: string; text: string }
-  | { agent: "codex"; kind: "plan" } | { agent: "omo"; kind: "effort"; level: string };
+export type { CommandDataRoute };
 
 /** The data route for a chat send that is exactly one command, or null to type it. */
 export function commandDataRoute(command: CommandSend, text: string): CommandDataRoute | null {
-  if (!["codex", "opencode", "omo", "pi"].includes(command.agent) || command.invocations.length !== 1) return null;
-  if (command.agent === "codex") {
-    // the slash first, as Codex's composer reads a command
-    // Codex's /compact stays typed: compacting through its server aborts a turn Ovis may not have heard of yet
-    return /^\/plan\s*$/u.test(text) && command.invocations[0]!.name === "plan" ? { agent: "codex", kind: "plan" } : null;
-  }
-  if (command.agent === "omo" || command.agent === "pi") {
-    // herdr names an OmO pane `pi`; a plain pi has no control socket, so it is typed. OmO's own parse: the name, a
-    // space, then a single argument (reasoning extension parseSingleArgument)
-    const level = /^\/efforts +(\S+) *$/u.exec(text)?.[1];
-    return level !== undefined && command.invocations[0]!.name === "efforts" ? { agent: "omo", kind: "effort", level } : null;
-  }
-  // an @skill rides with the typed text, where the TUI attaches it (opencode-skill-attach.ts)
-  if (/(?:^|\s)@\S/u.test(text)) return null;
-  // as OpenCode's TUI reads it (parseSlashHead): the slash first, the name up to the first white space, the rest as is
-  const head = /^\/(\S+)(?:\s([\s\S]*))?$/u.exec(text);
-  if (!head || head[1] !== command.invocations[0]!.name) return null;
-  const [, name, argument = ""] = head as unknown as [string, string, string | undefined];
-  if (name === "compact") return argument.trim() === "" ? { agent: "opencode", kind: "compact" } : null;
-  return openCodeTuiCommand(name) ? null : { agent: "opencode", kind: "command", name, text: argument };
+  if (command.invocations.length !== 1) return null;
+  return agentDriver(command.agent).commandRoute?.(command.invocations[0]!.name, text) ?? null;
 }
 
 /**

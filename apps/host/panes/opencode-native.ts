@@ -14,7 +14,7 @@ import { builtinCommands, cachedPaneCommands } from "./commands.ts";
 import { opencodeSessionId } from "../agents/opencode/opencode.ts";
 import { listOpenCodeCatalog, openCodeHasSession, openCodeService, subscribeOpenCodeEvents, type OpenCodeEvent, type OpenCodeService } from "../agents/opencode/opencode-service.ts";
 import { skillTokens, type PromptPiece } from "../agents/opencode/opencode-skill-attach.ts";
-import { AGENT_SOURCES } from "../skills/index.ts";
+import { agentDriver } from "../agents/agent-driver.ts";
 import { commandSendFrom, noteCommandEvidence } from "./command-sends.ts";
 import type { CommandSend } from "./outcome.ts";
 import { publishConversationDelta, type ConversationDeltaEvent } from "../agents/common/conversation-delta.ts";
@@ -391,7 +391,7 @@ export async function openCodeCatalogRows(service: OpenCodeService, directory: s
   if (cached) return cached;
   const catalog = await listOpenCodeCatalog(service.config, directory, signal);
   if (!catalog) return null;
-  const builtins = new Set(AGENT_SOURCES["opencode"]?.builtins ?? []);
+  const builtins = new Set(agentDriver("opencode").source?.builtins ?? []);
   const rows: SlashCommand[] = [
     ...catalog.commands.map((command): SlashCommand => ({
       name: command.name, description: command.description ?? "", source: builtins.has(command.name) ? "builtin" : "user",

@@ -42,6 +42,8 @@ import type { HerdrMachineProfile } from "../services/machines/herdr-profiles.ts
 import { HerdrError, paneGet, sessionSnapshot } from "../herdr/client.ts";
 import { resolveAgent } from "../agents/common/pane-context.ts";
 import { versionSourceOf } from "../panes/pane-agent.ts";
+import { agentDriver } from "../agents/agent-driver.ts";
+import { paneSessionKey } from "../../../packages/protocol/live-session.ts";
 import { storeAgentVersion } from "../agents/common/agent-version.ts";
 import { launchedAgents } from "../panes/launched-agents.ts";
 import { AgentNews, MachineManager } from "../services/machines/machines.ts";
@@ -709,8 +711,8 @@ export function createStatusHub<Owner, Lease>({ options, devices, preferences, c
   // Cache a missing version only until VERSION_RETRY_MS, and only for the session that was read.
   const visitVersions = lifetime.map<string, { session: string; version: string | null; at: number }>();
   async function visitVersion(pane: HerdrPane, agent: string | null, read: SessionSnapshot): Promise<string | null> {
-    if (agent !== "claude" && agent !== "codex" && agent !== "opencode") return null;
-    const session = `${agent}\0${JSON.stringify(pane.agent_session ?? null)}`;
+    if (!agentDriver(agent).readVersion) return null;
+    const session = paneSessionKey({ ...pane, agent });
     const known = visitVersions.get(pane.pane_id);
     if (known?.session === session && (known.version !== null || Date.now() - known.at < VERSION_RETRY_MS)) return known.version;
     const current = lifetime.capture();

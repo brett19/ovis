@@ -1,6 +1,7 @@
+import { paneSessionKey } from "../../../packages/protocol/live-session.ts";
 import type { CommandForm, HerdrPane, SlashCommand } from "../../../packages/protocol/protocol.ts";
 import { FileBusyError, fileTask, type FileOperation } from "../platform/file-pool.ts";
-import { AGENT_SOURCES } from "../skills/index.ts";
+import { agentDriver } from "../agents/agent-driver.ts";
 import type { AgentCommandSource, ProcessRoots } from "../skills/index.ts";
 import { ancestorsToRepoRoot } from "../skills/walk.ts";
 import { userHome } from "../../../packages/protocol/user-home.ts";
@@ -27,9 +28,11 @@ function visibility(source: AgentCommandSource, name: string): NonNullable<Slash
 }
 
 export function builtinCommands(agent: string | null | undefined, version?: string | null): SlashCommand[] {
-  if (!agent || !Object.hasOwn(AGENT_SOURCES, agent)) return [];
-  const source = AGENT_SOURCES[agent];
-  if (!source) return [];
+  const { source } = agentDriver(agent);
+  return source ? sourceBuiltins(source, version) : [];
+}
+
+function sourceBuiltins(source: AgentCommandSource, version?: string | null): SlashCommand[] {
   const running = majorMinor(version);
   const verified = running !== null && [source.pin ?? []].flat().some((pin) => majorMinor(pin) === running);
   const builtinNames = [...new Set([...source.builtins, ...(source.agentHidden ?? [])])];
@@ -40,7 +43,7 @@ export function builtinCommands(agent: string | null | undefined, version?: stri
 }
 
 const paneCatalogs = new Map<string, { identity: string; agent: string | null; commands: SlashCommand[] }>();
-const catalogIdentity = (pane: HerdrPane): string => JSON.stringify([pane.terminal_id, pane.agent_session, pane.agent, pane.foreground_cwd ?? pane.cwd]);
+const catalogIdentity = (pane: HerdrPane): string => JSON.stringify([paneSessionKey(pane), pane.foreground_cwd ?? pane.cwd]);
 
 export function rememberPaneCommands(pane: HerdrPane, agent: string | null, commands: SlashCommand[]): void {
   paneCatalogs.delete(pane.pane_id);
@@ -124,7 +127,7 @@ export type CommandsOperation = FileOperation<"commands", { readonly agent: stri
  * sees a skill added since. An agent with no scan answers at once, without a thread.
  */
 export function scanPaneCommands(agent: string | null | undefined, cwd: string | null | undefined, process: ProcessRoots = {}, version?: string | null, signal?: AbortSignal, began = performance.now()): Promise<SlashCommand[]> {
-  if (!agent || !Object.hasOwn(AGENT_SOURCES, agent)) return Promise.resolve([]);
+  if (!agent || !agentDriver(agent).source) return Promise.resolve([]);
   if (signal?.aborted) return Promise.reject(new FileBusyError("the request was cancelled"));
   const roots: ProcessRoots = { agentDir: process.agentDir ?? null, pluginDir: process.pluginDir ?? null, environ: process.environ ?? null };
   const task: CommandsOperation["request"] = { op: "commands", agent, cwd: cwd ?? null, home: userHome(), roots, version: version ?? null, serverEnv: { ...globalThis.process.env } };
@@ -167,10 +170,9 @@ export function scanPaneCommands(agent: string | null | undefined, cwd: string |
 }
 
 export function paneCommands(agent: string | null | undefined, cwd: string | null | undefined, home = userHome(), process: ProcessRoots = {}, version?: string | null, serverEnv?: Readonly<Record<string, string | undefined>>): SlashCommand[] {
-  if (!agent || !Object.hasOwn(AGENT_SOURCES, agent)) return [];
-  const source = AGENT_SOURCES[agent];
+  const { source } = agentDriver(agent);
   if (!source) return [];
-  const builtins = new Map(builtinCommands(agent, version).map((command) => [command.name, command]));
+  const builtins = new Map(sourceBuiltins(source, version).map((command) => [command.name, command]));
   const ancestors = cwd ? ancestorsToRepoRoot(cwd, home) : [];
   const discovered = source.discover({ home, cwd, repoRoot: ancestors.at(-1) ?? null, env: process.environ ?? null, roots: process, version, ...(serverEnv ? { serverEnv } : {}) });
   const commands: SlashCommand[] = [];

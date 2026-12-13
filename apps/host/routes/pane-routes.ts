@@ -21,6 +21,7 @@ import { DevinHistoryChanged } from "../agents/devin/devin.ts";
 import { agentRename, HerdrError, integrationList, layoutSetSplitRatio, paneClear, paneClose, paneFind, paneFocus, paneGet, paneMoveBeside, paneProcessInfo, paneRead, paneRename, paneResize, paneScroll, paneScrollInfo, paneSelectionRead, paneSplit, paneSwap, paneSwapWith, paneZoom } from "../herdr/client.ts";
 import { admitted, ovisWriter, sendKeys, sendText } from "../terminal/input-ledger.ts";
 import { plainPosixShell } from "../platform/shell-quote.ts";
+import { agentDriver } from "../agents/agent-driver.ts";
 import { paneContext, resolveAgent } from "../agents/common/pane-context.ts";
 import { versionSourceOf } from "../panes/pane-agent.ts";
 import { capabilities } from "../runtime/capabilities.ts";
@@ -146,7 +147,7 @@ export async function handlePaneRequest(request: Request, url: URL, pathname: st
       if (pathname === "/api/pane/commands") {
         const roots = await paneProcessRoots(paneId, context.agent);
         const { agent } = resolveAgent(context.pane, roots);
-        const store = agent === "claude" || agent === "codex" || agent === "opencode"
+        const store = agentDriver(agent).readVersion
           ? await paneTranscript(paneId, options.codexHome, undefined, options.devinDbPath, options.opencodeDb, options.hermesHome, options.grokHome, options.museData).then(versionSourceOf, () => null)
           : null;
         const { version: stored } = resolveAgent(context.pane, roots, store);

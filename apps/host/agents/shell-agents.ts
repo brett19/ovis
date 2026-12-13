@@ -13,6 +13,7 @@ import { isAbsolute } from "node:path";
 import { HerdrError, paneProcessInfo } from "../herdr/client.ts";
 import { admitted, ovisWriter, sendKeys, sendText } from "../terminal/input-ledger.ts";
 import { isCmdProcess, type SHELL_AGENT_KINDS } from "../../../packages/hc/agent-identity.ts";
+import { agentDriver } from "./agent-driver.ts";
 import { isDshProcess } from "./dsh/dsh.ts";
 import { isGjcProcess } from "./gjc/gjc-runtime.ts";
 import { isOmoProcess, omoProcessIdentity } from "./omo/omo.ts";
@@ -27,13 +28,11 @@ export const SHELL_AGENTS: Readonly<Record<string, (argv: readonly string[]) => 
   gjc: isGjcProcess,
   // dsh-tui's host process (node …/@deepseek-harness-tui/dsh-tui/lib/…/host-entry.js), behind its launcher shims
   "dsh-tui": isDshProcess,
-  // not on Windows (WINDOWS_SHELL_AGENTS), where `cmd` is cmd.exe
+  // not on Windows, where `cmd` is cmd.exe
   cmd: isCmdProcess,
 } satisfies Record<(typeof SHELL_AGENT_KINDS)[number], (argv: readonly string[]) => boolean>);
-/** The shell-started agents known to start on Windows; the others are not offered there. */
-const WINDOWS_SHELL_AGENTS = new Set(["omo", "gjc"]);
 
-export function isShellAgentKind(kind: string): boolean { return Object.hasOwn(SHELL_AGENTS, kind); }
+export function isShellAgentKind(kind: string): boolean { return agentDriver(kind).launch.shell === true; }
 
 /** Where this server finds `kind` on its own PATH; the pane's shell is herdr's child and may carry another PATH. */
 export function shellAgentExecutable(kind: string, platform: string = process.platform, path: string = process.env["PATH"] ?? ""): string | null {
@@ -42,7 +41,8 @@ export function shellAgentExecutable(kind: string, platform: string = process.pl
 }
 
 function shellAgentOnPlatform(kind: string, platform: string): boolean {
-  return platform !== "win32" || WINDOWS_SHELL_AGENTS.has(kind);
+  const { launch } = agentDriver(kind);
+  return launch.shell === true && (platform !== "win32" || launch.windows);
 }
 
 /** Only the fixed names of SHELL_AGENTS are looked up, and only absolute executable files are kept. */
@@ -125,7 +125,7 @@ export class ShellAgentLocator {
   }
 
   async executable(kind: string, checkProfile = true): Promise<string | null> {
-    if (!isShellAgentKind(kind) || !shellAgentOnPlatform(kind, this.#platform)) return null;
+    if (!shellAgentOnPlatform(kind, this.#platform)) return null;
     const own = shellAgentExecutable(kind, this.#platform, this.#servicePath());
     if (own !== null || this.#probe === null) return own;
     await this.#fresh(this.#probe, checkProfile);
@@ -171,7 +171,8 @@ const processInfo = (paneId: string) => paneProcessInfo(paneId).catch(() => null
  * PATH says.
  */
 export async function startShellAgent(kind: string, paneId: string, args: string[] = [], options: { command?: string; timeoutMs?: number; locator?: ShellAgentLocator; env?: Record<string, string> } = {}): Promise<number | null> {
-  const isProcess = SHELL_AGENTS[kind];
+  const { launch } = agentDriver(kind);
+  const isProcess = launch.shell ? SHELL_AGENTS[kind] : undefined;
   if (!isProcess) throw new Error(`${kind} is not a shell-started agent`);
   const windows = process.platform === "win32";
   if (options.command !== undefined || !windows) {
@@ -186,7 +187,7 @@ export async function startShellAgent(kind: string, paneId: string, args: string
     // the look at the shell runs once the pane's write gate admitted the line, held until it is typed: a typing lease's
     // holder could start a program in that shell meanwhile (apps/host/terminal/input-ledger.ts)
     await admitted(paneId, ovisWriter("agent"), async () => {
-      if (kind !== "cmd") return undefined;
+      if (launch.launcher !== "mod") return undefined;
       // Looking up the executable can run a login shell. Read the pane after that wait, just before writing.
       const info = await processInfo(paneId);
       const shellPid = info?.shell_pid;
