@@ -260,11 +260,12 @@ export function createAnswers(hc: HcConnection, firstTurn: FirstTurn, forgetTurn
         onData: () => {},
         onClose: (reason) => { ended = true; if (reason?.["reason"] === "connection_lost") lineLost = true; },
       }, undefined, beforeWrite);
+      if (ended) throw new HcError("closed", `hc ended the attach of ${paneId} before it took any typing`);
       try {
-        // Opening the attach can outlast a card's asynchronous confirmation. Admission repeats it
-        // while the original lease stays held. Only the byte handoff records a write.
-        if (automatic && beforeWrite && !ended) (await hand.admit()).leave();
-        if (ended) throw new HcError("closed", `hc ended the attach of ${paneId} before it took any typing`);
+        if (hand.confirmWrite) {
+          await hand.confirmWrite();
+          if (ended) throw new HcError("closed", `hc ended the attach of ${paneId} before it took any typing`);
+        }
         beforeWrite?.();
         // resized since it was looked up: type at the size it has now
         const now = result.terminal;
@@ -614,7 +615,7 @@ export function createAnswers(hc: HcConnection, firstTurn: FirstTurn, forgetTurn
         const sendRun = async () => {
           if (typed) { await type(paneId, typed, hand, params["automatic"] === true, beforeWrite); typed = ""; }
           // hc holds a named key until nobody has typed for a moment (#6311): held until it answers
-          if (named.length > 0) { await handOverHeld(hand, begin => hc.call("terminal.keys", { terminal: paneId, keys: named }, undefined, undefined, begin), lostAtHc, beforeWrite); named = []; }
+          if (named.length > 0) { await handOverHeld(hand, begin => hc.call("terminal.keys", { terminal: paneId, keys: named }, undefined, undefined, begin, hand.confirmWrite), lostAtHc, beforeWrite); named = []; }
         };
         for (const key of keys) {
           const bytes = keyBytes(key);
@@ -641,7 +642,7 @@ export function createAnswers(hc: HcConnection, firstTurn: FirstTurn, forgetTurn
         const draftHeld = new AbortController();
         const asked = setTimeout(() => draftHeld.abort(), DRAFT_HOLD_MS);
         try {
-          await handOverHeld(hand, begin => hc.call("terminal.send", { terminal: paneId, text, ...(force ? { force } : {}) }, 30_000, draftHeld.signal, begin), lostAtHc, beforeWrite);
+          await handOverHeld(hand, begin => hc.call("terminal.send", { terminal: paneId, text, ...(force ? { force } : {}) }, 30_000, draftHeld.signal, begin, hand.confirmWrite), lostAtHc, beforeWrite);
         } catch (error) {
           if (error instanceof HcReplyError && error.kind === "cancelled") throw new AdapterError("input_draft", AGENT_INPUT_DRAFT_MESSAGE);
           throw error;
