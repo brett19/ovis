@@ -61,6 +61,42 @@ describe("native socket channel", () => {
     channel.dispose();
   });
 
+  it("drains synchronous replies and close before rethrowing a subscriber error", () => {
+    const socket = new Socket();
+    const channel = new OvisChannel({ openSocket: () => socket }, "/ws");
+    const seen: string[] = [];
+    channel.subscribe({
+      frame: frame => {
+        if (frame.type !== "session-changed") return;
+        channel.send({ type: "ping", id: 8 });
+        socket.onclose?.({ code: 1000 });
+        throw new Error("observer failed");
+      },
+      closed: () => { throw new Error("second error"); },
+    });
+    channel.subscribe({ frame: frame => seen.push(frame.type), closed: code => seen.push(String(code)) });
+    socket.open();
+    expect(() => socket.receive({ type: "session-changed" })).toThrow("observer failed");
+    expect(seen).toEqual(["session-changed", "pong", "1000"]);
+    expect(socket.onmessage).toBeNull();
+    expect(channel.send({ type: "ping", id: 9 })).toBe(false);
+  });
+
+  it("does not replay a frame to a subscriber registered by another listener", () => {
+    const socket = new Socket();
+    const channel = new OvisChannel({ openSocket: () => socket }, "/ws");
+    const seen: string[] = [];
+    const off = channel.subscribe({ frame: () => {
+      off();
+      channel.subscribe({ frame: frame => seen.push(frame.type) });
+    } });
+    socket.open();
+    socket.receive({ type: "session-changed" });
+    socket.receive({ type: "pong", id: 1 });
+    expect(seen).toEqual(["pong"]);
+    channel.dispose();
+  });
+
   it("offers machine subscriptions before announcing the frame and forgets them on retirement", () => {
     const socket = new Socket();
     const channel = new OvisChannel({ openSocket: () => socket }, "/ws");

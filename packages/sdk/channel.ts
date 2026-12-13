@@ -28,24 +28,24 @@ type Socket = OvisWebSocketLike & {
 
 type Handlers = { [K in keyof SocketEvents]: (event: SocketEvents[K]) => void };
 
-// A custom transport can reply and even close synchronously inside a subscriber's
-// send(). Deliver the current frame to everyone first, then the reply, then the close.
+// A subscriber can fail after its send has synchronously queued replies and a close.
+// Deliver the complete batch to peers and retire the channel before reporting the first error.
+function deliver<T>(batch: readonly T[], visit: (item: T) => void): void {
+  let failure: { error: unknown } | undefined;
+  for (const item of batch) {
+    try { visit(item); }
+    catch (error) { failure ??= { error }; }
+  }
+  if (failure) throw failure.error;
+}
+
 function inOrder(handlers: Handlers): Handlers {
-  let delivering = false;
-  const nested: (() => void)[] = [];
+  const queue: (() => void)[] = [];
   const ordered = <E>(handle: (event: E) => void) => (event: E) => {
-    if (delivering) {
-      nested.push(() => handle(event));
-      return;
-    }
-    delivering = true;
-    try {
-      handle(event);
-      for (const next of nested) next();
-    } finally {
-      nested.length = 0;
-      delivering = false;
-    }
+    queue.push(() => handle(event));
+    if (queue.length > 1) return;
+    try { deliver(queue, task => task()); }
+    finally { queue.length = 0; }
   };
   return {
     open: ordered(handlers.open),
@@ -80,6 +80,15 @@ function listen(socket: Socket, callbacks: Handlers): () => void {
   };
 }
 
+function decodeFrame(event: OvisSocketMessageEvent): ServerMessage | null {
+  try {
+    const frame = JSON.parse(String(event.data)) as ServerMessage;
+    return frame && typeof frame === "object" && typeof frame.type === "string" ? frame : null;
+  } catch {
+    return null;
+  }
+}
+
 const OPEN = 1;
 
 /**
@@ -103,17 +112,17 @@ export class OvisChannel {
       open: () => {
         if (this.retired || this.opened) return;
         this.opened = true;
-        for (const sub of [...this.subscribers]) sub.opened?.();
+        deliver([...this.subscribers], sub => sub.opened?.());
       },
       message: event => this.receive(event),
       error: () => {
-        if (!this.retired) for (const sub of this.subscribers) sub.error?.();
+        if (!this.retired) deliver([...this.subscribers], sub => sub.error?.());
       },
       close: event => {
         if (this.ended) return;
         const subscribers = [...this.subscribers];
         this.finish();
-        for (const sub of subscribers) sub.closed?.(event.code ?? 1006, event.reason ?? "");
+        deliver(subscribers, sub => sub.closed?.(event.code ?? 1006, event.reason ?? ""));
       },
     });
   }
@@ -124,29 +133,28 @@ export class OvisChannel {
   subscribe(handlers: OvisChannelHandlers): () => void {
     if (this.ended) return () => {};
     this.subscribers.add(handlers);
-    if (!this.retired && this.opened && this.readyState === OPEN) handlers.opened?.();
+    if (!this.retired && this.opened && this.readyState === OPEN) {
+      try { handlers.opened?.(); }
+      catch (error) { this.subscribers.delete(handlers); throw error; }
+    }
     return () => { this.subscribers.delete(handlers); };
   }
 
   private receive(event: OvisSocketMessageEvent): void {
     if (this.retired) return;
-    for (const sub of this.subscribers) sub.activity?.();
-    let frame: ServerMessage;
-    try {
-      frame = JSON.parse(String(event.data)) as ServerMessage;
-    } catch {
-      return;
-    }
-    // Accept types added by a newer host. Consumer failures must escape the decode guard.
-    if (!frame || typeof frame !== "object" || typeof frame.type !== "string") return;
+    const subscribers = [...this.subscribers];
+    const frame = decodeFrame(event);
     // Roster subscriptions depend only on the transport's offer. They never confer
     // input authority or prove which runtime owns a pane.
-    if (frame.type === "features" || frame.type === "snapshot") {
+    if (frame?.type === "features" || frame?.type === "snapshot") {
       const offered = Array.isArray(frame.features) ? frame.features : [];
       this.machineEvents = offered.includes("machine-events");
       this.notify = offered.includes("machine-events-notify");
     }
-    for (const sub of this.subscribers) sub.frame?.(frame);
+    deliver(subscribers, sub => {
+      sub.activity?.();
+      if (frame) sub.frame?.(frame);
+    });
   }
 
   /** False when disconnected. A transport write failure is reported to the caller. */

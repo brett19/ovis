@@ -49,14 +49,24 @@ describe("one host over an injected transport", () => {
     const answer = { prompt_id: "card", option_index: 0 };
     expect(await client.host.panes.fetchPanePromptState(input.paneId, input.machineId)).toMatchObject(shown);
     expect(await surface.call("sessions.prompt", input)).toEqual(shown);
-    await surface.call("sessions.answer", { ...input, answer });
-    await expect(client.machine("remote").sessions.get(input.paneId).answer(answer)).rejects.toMatchObject({ kind: "conflict" });
+    expect(await surface.call("sessions.answer", { ...input, answer })).toEqual({ ok: true });
+    await expect(client.machine("remote").sessions.get(input.paneId).answer(answer)).rejects.toMatchObject({ kind: "conflict", code: "prompt_changed" });
     expect(calls[0]).toEqual(calls[1]!);
     expect(calls.slice(2)).toEqual(Array(2).fill({
       path: "/api/machines/remote/pane/prompt/answer", method: "POST", body: { pane_id: "w1:p2", ...answer },
     }));
     await expect(surface.call("sessions.answer", { ...input, answer: { ...answer, pane_id: "other" } })).rejects.toMatchObject({ code: "invalid_arguments" });
     expect(calls).toHaveLength(4);
+  });
+
+  it.each([
+    [400, "invalid_answer", "usage"],
+    [409, "prompt_changed", "conflict"],
+    [504, "reply_unconfirmed", "outcome_unknown"],
+  ] as const)("preserves a known prompt refusal from HTTP %i", async (status, code, kind) => {
+    const { client, calls } = fixture(Response.json({ error: { code } }, { status }));
+    await expect(client.sessions.get("p").answer({ prompt_id: "card", option_index: 1 })).rejects.toMatchObject({ code, kind });
+    expect(calls).toHaveLength(1);
   });
 
   it("keeps discovery and invocation on the same policy and never sends a refused call", async () => {

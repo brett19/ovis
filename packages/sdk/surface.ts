@@ -599,8 +599,9 @@ export async function invokeSurface(
       return target.sessions.get(readString(args, "paneId", toolName, true)).prompt({ signal });
     case "sessions.answer": {
       const answer = asObjectInput(args["answer"], toolName);
-      return target.sessions.get(readString(args, "paneId", toolName, true))
+      await target.sessions.get(readString(args, "paneId", toolName, true))
         .answer({ ...answer, prompt_id: readString(answer, "prompt_id", toolName, true) }, { signal });
+      return { ok: true };
     }
     case "sessions.commands":
       return target.sessions.get(readString(args, "paneId", toolName, true)).commands({ signal });

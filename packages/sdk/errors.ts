@@ -66,6 +66,7 @@ const HOST_ERROR_CODES: ReadonlySet<string> = new Set([
   "method_not_allowed", "stale_revision", "file_busy", "pane_not_found", "conflict",
   // the SDK's own name for a terminal refusal that came without a code
   "submit_refused", "agent_not_ready", "agent_blocked", "pasted_not_sent", "submit_changed", "pending_target_changed",
+  "prompt_changed", "invalid_answer", "reply_unconfirmed",
   "no_model_control", "model_in_terminal", "invalid_model_choice", "model_change_failed", "session_history_busy", "session_in_use",
 ]);
 
