@@ -42,6 +42,15 @@ class FakeSocket {
   receive(message: unknown): void { this.emit("message", { data: JSON.stringify(message) }); }
 }
 
+function reconnectSocket(client: HerdrSocket, previous: FakeSocket): FakeSocket {
+  previous.disconnect();
+  client.connect();
+  const replacement = FakeSocket.last;
+  expect(replacement).not.toBe(previous);
+  replacement.open();
+  return replacement;
+}
+
 const globals = globalThis as unknown as { WebSocket?: unknown; window?: unknown };
 const before = { WebSocket: globals.WebSocket, window: globals.window };
 beforeAll(() => { globals.WebSocket = FakeSocket; globals.window = globalThis; });
@@ -1057,19 +1066,20 @@ it("takes a held pane only from a server that knows how, while interacting with 
 
   const client = new HerdrSocket("ws://test/ws");
   client.connect();
-  const socket = FakeSocket.last;
+  let socket = FakeSocket.last;
   socket.open();
   socket.receive(snapshot(["submit", "input-ready", "take-over"]));
   expect(client.takeOver("w1:p1")).toBe(false);
   client.attach("w1:p1", 80, 24);
   expect(client.takeOver("w1:p1")).toBe(true);
   // The open handler replays role and attach state, never the explicit takeover.
-  socket.open();
-  socket.receive(snapshot(["submit", "input-ready", "take-over"]));
   expect(takes(socket)).toEqual([{ type: "take-over", pane_id: "w1:p1" }]);
+  socket = reconnectSocket(client, socket);
+  socket.receive(snapshot(["submit", "input-ready", "take-over"]));
+  expect(takes(socket)).toEqual([]);
   client.setMode("observe");
   expect(client.takeOver("w1:p1")).toBe(false);
-  expect(takes(socket)).toEqual([{ type: "take-over", pane_id: "w1:p1" }]);
+  expect(takes(socket)).toEqual([]);
   client.close();
   expect(client.takeOver("w1:p1")).toBe(false);
 });
@@ -1077,16 +1087,16 @@ it("takes a held pane only from a server that knows how, while interacting with 
 it("attaches a grid the chat lens covers without resizing the shared pty, on a reconnect too, until it drives the size again", () => {
   const client = new HerdrSocket("ws://test/ws");
   client.connect();
-  const socket = FakeSocket.last;
+  let socket = FakeSocket.last;
   const lastAttach = () => socket.sent.filter((m) => m.type === "attach").at(-1);
   client.attach("w1:p1", 40, 20, true);
   socket.open();
   expect(lastAttach()).toEqual({ type: "attach", pane_id: "w1:p1", cols: 40, rows: 20, flow_control: "ack", compress: "zstd", receipt_resume_id: expect.any(String), keep_size: true });
   client.resize("w1:p1", 100, 30, true);
-  socket.open();
+  socket = reconnectSocket(client, socket);
   expect(lastAttach()).toEqual({ type: "attach", pane_id: "w1:p1", cols: 100, rows: 30, flow_control: "ack", compress: "zstd", receipt_resume_id: expect.any(String) });
   client.keepSize("w1:p1");
-  socket.open();
+  socket = reconnectSocket(client, socket);
   expect(lastAttach()).toEqual({ type: "attach", pane_id: "w1:p1", cols: 100, rows: 30, flow_control: "ack", compress: "zstd", receipt_resume_id: expect.any(String), keep_size: true });
   client.close();
 });
@@ -1168,15 +1178,14 @@ it("offers the current local grid immediately before explicit Windows fit takeov
 it("reattaches a newly shown pane at its own size before the server offers Windows fit", () => {
   const client = new HerdrSocket("ws://test/ws");
   client.connect();
-  const socket = FakeSocket.last;
+  let socket = FakeSocket.last;
   socket.open();
   try {
     const pane = "w1:p1";
     client.attach(pane, 120, 40, true, true);
     client.resize(pane, 44, 15);
-    const before = socket.sent.length;
-    socket.open();
-    expect(socket.sent.slice(before).filter(frame => frame.type === "attach" || frame.type === "resize")).toEqual([
+    socket = reconnectSocket(client, socket);
+    expect(socket.sent.filter(frame => frame.type === "attach" || frame.type === "resize")).toEqual([
       { type: "attach", pane_id: pane, cols: 44, rows: 15, flow_control: "ack", compress: "zstd", receipt_resume_id: expect.any(String), windows_fit: true },
     ]);
     const beforeOffer = socket.sent.length;
@@ -1188,7 +1197,7 @@ it("reattaches a newly shown pane at its own size before the server offers Windo
 it("requests a fresh native fit after release, never by an observer or a replayed takeover", () => {
   const client = new HerdrSocket("ws://test/ws");
   client.connect();
-  const socket = FakeSocket.last;
+  let socket = FakeSocket.last;
   socket.open();
   try {
     const pane = "w1:p1";
@@ -1207,7 +1216,8 @@ it("requests a fresh native fit after release, never by an observer or a replaye
     const count = socket.sent.length;
     client.resize(pane, 70, 24);
     expect(socket.sent).toHaveLength(count);
-    socket.open();
+    expect(socket.sent.some(frame => frame.type === "take-over")).toBe(false);
+    socket = reconnectSocket(client, socket);
     expect(socket.sent.at(-1)).toMatchObject({ type: "attach", keep_size: true, windows_fit: true });
     expect(socket.sent.some(frame => frame.type === "take-over")).toBe(false);
   } finally { client.close(); }
@@ -1233,7 +1243,7 @@ it("does not reclaim native fit on a late offer after the terminal releases its 
 it("releases the shared grid once when the chat lens covers a terminal this tab sized, never replayed", () => {
   const client = new HerdrSocket("ws://test/ws");
   client.connect();
-  const socket = FakeSocket.last;
+  let socket = FakeSocket.last;
   socket.open();
   const releases = () => socket.sent.filter((m) => m.type === "release-size");
   const lastAttach = () => socket.sent.filter((m) => m.type === "attach").at(-1);
@@ -1244,14 +1254,14 @@ it("releases the shared grid once when the chat lens covers a terminal this tab 
   client.releaseSize("w1:p1");
   client.releaseSize("w1:p1");
   expect(releases()).toEqual([{ type: "release-size", pane_id: "w1:p1" }]);
-  socket.open();
+  socket = reconnectSocket(client, socket);
   expect(lastAttach()).toEqual({ type: "attach", pane_id: "w1:p1", cols: 53, rows: 33, flow_control: "ack", compress: "zstd", receipt_resume_id: expect.any(String), keep_size: true });
-  expect(releases()).toHaveLength(1);
+  expect(releases()).toHaveLength(0);
   // an observer never drives the grid, so it never releases it either
   client.setMode("observe");
   client.resize("w1:p1", 60, 20, true);
   client.releaseSize("w1:p1");
-  expect(releases()).toHaveLength(1);
+  expect(releases()).toHaveLength(0);
   client.close();
 });
 
@@ -1282,7 +1292,7 @@ it("says a pane keeps the pty's size only while it is attached and does not size
 it("keeps a visible unfocused grid while changing only its reconnect policy", () => {
   const client = new HerdrSocket("ws://test/ws");
   client.connect();
-  const socket = FakeSocket.last;
+  let socket = FakeSocket.last;
   socket.open();
   const releases = () => socket.sent.filter((m) => m.type === "release-size");
   try {
@@ -1294,10 +1304,10 @@ it("keeps a visible unfocused grid while changing only its reconnect policy", ()
     expect(releases()).toEqual([{ type: "release-size", pane_id: "w1:p1" }]);
     client.resize("w1:p1", 120, 40);
     client.keepSize("w1:p1", false);
-    socket.open();
+    socket = reconnectSocket(client, socket);
     expect(socket.sent.filter((m) => m.type === "attach").at(-1))
       .toEqual({ type: "attach", pane_id: "w1:p1", cols: 120, rows: 40, flow_control: "ack", compress: "zstd", receipt_resume_id: expect.any(String), keep_size: true });
-    expect(releases()).toHaveLength(1);
+    expect(releases()).toHaveLength(0);
   } finally {
     client.close();
   }
@@ -1306,7 +1316,7 @@ it("keeps a visible unfocused grid while changing only its reconnect policy", ()
 it("releases the shared grid once when a hidden terminal returns directly to Chat", () => {
   const client = new HerdrSocket("ws://test/ws");
   client.connect();
-  const socket = FakeSocket.last;
+  let socket = FakeSocket.last;
   socket.open();
   const releases = () => socket.sent.filter((m) => m.type === "release-size");
   try {
@@ -1316,15 +1326,15 @@ it("releases the shared grid once when a hidden terminal returns directly to Cha
     client.releaseSize("w1:p1");
     client.releaseSize("w1:p1");
     expect(releases()).toEqual([{ type: "release-size", pane_id: "w1:p1" }]);
-    socket.open();
+    socket = reconnectSocket(client, socket);
     client.releaseSize("w1:p1");
-    expect(releases()).toHaveLength(1);
+    expect(releases()).toHaveLength(0);
     expect(socket.sent.filter((m) => m.type === "attach").at(-1))
       .toEqual({ type: "attach", pane_id: "w1:p1", cols: 53, rows: 33, flow_control: "ack", compress: "zstd", receipt_resume_id: expect.any(String), keep_size: true });
     client.resize("w1:p1", 53, 33);
     expect(socket.sent.at(-1)).toEqual({ type: "resize", pane_id: "w1:p1", cols: 53, rows: 33 });
     client.keepSize("w1:p1");
-    expect(releases()).toHaveLength(2);
+    expect(releases()).toEqual([{ type: "release-size", pane_id: "w1:p1" }]);
   } finally {
     client.close();
   }
@@ -1333,7 +1343,7 @@ it("releases the shared grid once when a hidden terminal returns directly to Cha
 it("sends no resize for a pane it let go of, and does not attach it again on a reconnect", () => {
   const client = new HerdrSocket("ws://test/ws");
   client.connect();
-  const socket = FakeSocket.last;
+  let socket = FakeSocket.last;
   socket.open();
   client.attach("w1:p1", 100, 30);
   // a tab out of use lets go of its pane: herdr gives the pane back to its own TUI
@@ -1341,8 +1351,9 @@ it("sends no resize for a pane it let go of, and does not attach it again on a r
   const after = socket.sent.length;
   // the server would apply this to the attach of whoever holds the pane now
   client.resize("w1:p1", 120, 40, true);
-  socket.open();
-  expect(socket.sent.slice(after).filter((m) => m.type === "attach" || m.type === "resize")).toEqual([]);
+  expect(socket.sent).toHaveLength(after);
+  socket = reconnectSocket(client, socket);
+  expect(socket.sent.filter((m) => m.type === "attach" || m.type === "resize")).toEqual([]);
   client.attach("w1:p1", 120, 40);
   expect(socket.sent.at(-1)).toEqual({ type: "attach", pane_id: "w1:p1", cols: 120, rows: 40, flow_control: "ack", compress: "zstd", receipt_resume_id: expect.any(String) });
   client.close();

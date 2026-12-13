@@ -45,7 +45,7 @@ describe("agent-only chat submit", () => {
 
   it("settles the receipt before a synchronous transport close in the same send", async () => {
     const { transport, ws, receive, sent } = fixture();
-    const write = ws.send;
+    const write = ws.send.bind(ws);
     ws.send = raw => {
       write(raw);
       if (sent.length === 1) receive(ready);
