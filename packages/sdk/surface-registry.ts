@@ -108,6 +108,45 @@ export const OVIS_SDK_SURFACE: readonly OvisSurfaceEntry[] = [
     },
   },
   {
+    name: "sessions.prompt",
+    category: "sessions",
+    access: "read",
+    readOnly: false,
+    description: "Read the current question or approval card, including its prompt id.",
+    inputSchema: SESSION_PANE_SCHEMA,
+  },
+  {
+    name: "sessions.answer",
+    category: "sessions",
+    access: "write",
+    description: "Submit one answer to the displayed prompt. The host refuses a changed prompt.",
+    inputSchema: {
+      ...SESSION_PANE_SCHEMA,
+      required: ["paneId", "answer"],
+      properties: {
+        ...SESSION_PANE_SCHEMA.properties,
+        answer: {
+          type: "object",
+          required: ["prompt_id"],
+          additionalProperties: false,
+          properties: {
+            prompt_id: { type: "string", minLength: 1 },
+            option_index: { type: "integer", minimum: 0 },
+            option_indices: { type: "array", items: { type: "integer", minimum: 0 } },
+            custom_text: { type: "string" },
+            step_back: { type: "boolean" },
+            step_next: { type: "boolean" },
+            step_index: { type: "integer", minimum: 0 },
+            draft: {
+              type: "object", required: ["option_indices", "custom_text"], additionalProperties: false,
+              properties: { option_indices: { type: "array", items: { type: "integer", minimum: 0 } }, custom_text: { type: "string" } },
+            },
+          },
+        },
+      },
+    },
+  },
+  {
     name: "sessions.commands",
     category: "sessions",
     access: "read",

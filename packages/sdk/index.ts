@@ -337,6 +337,10 @@ export {
 
 export {
   OVIS_SDK_SURFACE,
+  createSurface,
+  filterSurfaceEntries,
+  matchesToolPattern,
+  type SurfaceFilter,
   getSurfaceEntry,
   invokeSurface,
   isSurfaceEntryReadOnly,

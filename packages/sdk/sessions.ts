@@ -1,3 +1,5 @@
+import type { PanePromptResponse, PromptAnswer } from "../protocol/pane-prompt.ts";
+import { answerPrompt, promptState } from "./resource-requests.ts";
 import { sidebarAgents } from "../protocol/agent-roster.ts";
 import type { ConversationResponse } from "../protocol/conversation.ts";
 import { sessionBinding, type SessionTarget } from "../protocol/live-session.ts";
@@ -39,6 +41,8 @@ export interface SessionHandle {
   readonly terminal: TerminalHandle;
   events(options?: OvisEventsOptions): SessionEventStream;
   read(options?: SessionReadOptions): Promise<ConversationResponse>;
+  prompt(options?: RequestOptions): Promise<PanePromptResponse>;
+  answer(answer: Omit<PromptAnswer, "pane_id">, options?: RequestOptions): Promise<void>;
   commands(options?: RequestOptions): Promise<SlashCommand[]>;
   model(options?: RequestOptions): Promise<PaneModelState>;
   setModel(model: string, options?: ModelChangeOptions): Promise<PaneModelChanged>;
@@ -86,6 +90,19 @@ export function createSessionsApi(transport: OvisTransport, terminals: Terminals
           }
         }
         return readConversation<ConversationResponse>(readJson, conversationUrl(paneId, machineId, page), { signal: page.signal });
+      },
+      async prompt(options = {}) {
+        assertKnownKeys({ ...options }, ["signal"], "sessions.prompt");
+        return promptState(readJson, machineId, paneId, options.signal);
+      },
+      async answer(answer, options = {}) {
+        assertKnownKeys({ ...options }, ["signal"], "sessions.answer");
+        const body = { ...answer };
+        assertKnownKeys(body, ["prompt_id", "option_index", "option_indices", "custom_text", "step_back", "step_next", "step_index", "draft"], "sessions.answer");
+        if (typeof body.prompt_id !== "string" || !body.prompt_id.trim()) {
+          throw new OvisError({ kind: "usage", code: "invalid_prompt", message: "Pass the id of the prompt being answered." });
+        }
+        return answerPrompt((url, data, signal) => sendSessionChange(transport, url, data, signal), machineId, { ...body, pane_id: paneId }, options.signal);
       },
       async commands(options = {}) {
         assertKnownKeys({ ...options }, ["signal"], "sessions.commands");

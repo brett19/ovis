@@ -288,7 +288,7 @@ describe("ovis sdk CLI", () => {
     expect(closed).toBe(1);
     expect(captured.auth).toBe("Bearer secret-123");
     expect(captured.url).toContain("http://127.0.0.1:4190/api/machines");
-    expect(captured.url).toContain("compact=1");
+    expect(new URL(captured.url).searchParams.get("compact_agents")).toBe("1");
     expect(captured.url).toContain("verify_source_boot=pc-1");
     expect(JSON.parse(readResult.stdout)).toEqual({ machines: [{ id: "local", name: "dev-box" }] });
 
