@@ -1,3 +1,4 @@
+import { machineVisibility } from "../services/machines/machine-events.ts";
 import { machineReadError, machineRoster } from "../services/machines/machine-profile.ts";
 import { connectionData } from "../core/index.ts";
 import { bearerMatches, isSecureRequest, unauthorizedJson } from "../services/access/auth.ts";
@@ -154,7 +155,7 @@ async function terminalSocket(route: RouteRequest, machineId: string | null): Pr
   if (events?.issuedKey) headers.append("set-cookie", streamCookie(events.issuedKey, isSecureRequest(request)));
   const machineEvents = machines && events ? {
     manager: machines, preferences, herdrSidebar, seen, pairings: events.pairings,
-    ...(windowCredential ? {} : { hidden: (id: string) => machines.ownWindowDrives(id) }),
+    ...machineVisibility(machines, windowCredential),
   } : undefined;
   const managedReceipts = options.bridgeOnly === true && ctx.peer.kind !== "relay" && bearerMatches(request, token);
   const upgraded = ctx.upgrade(request, { headers, data: connectionData({

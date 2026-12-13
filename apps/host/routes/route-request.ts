@@ -1,7 +1,6 @@
 import type { PermissionManager } from "../services/access/permission-manager.ts";
 import type { HostTarget } from "../services/machines/machine-routing.ts";
 import type { ObservedIngress } from "../../../packages/protocol/protocol.ts";
-import type { Access } from "../services/access/access.ts";
 import type { DeviceMatch } from "../services/access/devices.ts";
 import type { JoinViewer } from "../services/access/join-notices.ts";
 import { tailscaleBinary } from "../services/access/tailscale.ts";
@@ -13,10 +12,10 @@ export const NO_ROUTE: unique symbol = Symbol("no route");
 export type RouteAnswer = Response | undefined | typeof NO_ROUTE;
 
 /**
- * A request as handleRequest (dispatch.ts) has decided it, handed to each route group in turn. `pathname` is the one
+ * An admitted request (request-admission.ts), handed to each route group in turn. `pathname` is the one
  * field a group changes: a PC's own route (/api/machines/local/...) is asked again under the path it names.
  */
-export interface RouteRequest {
+export interface RouteRequest extends Pick<PermissionManager, "access" | "ownWindow" | "readOnly" | "loginOwner"> {
   readonly request: Request;
   readonly url: URL;
   pathname: string;
@@ -26,7 +25,6 @@ export interface RouteRequest {
   readonly relayPeer: DeviceMatch | undefined;
   readonly target: HostTarget;
   readonly permissions: PermissionManager;
-  readonly access: Access;
   readonly bridgeAuthorized: boolean;
   readonly bridgeUpdatePath: boolean;
   readonly loopback: boolean;
@@ -36,15 +34,12 @@ export interface RouteRequest {
   readonly client: string | null;
   readonly pairedDevice: DeviceMatch | null;
   readonly requestIngress: (portalShape: boolean) => ObservedIngress;
-  readonly ownWindow: boolean;
   readonly windowCredential: boolean;
   readonly joinViewer: JoinViewer;
   readonly tailscaleControl: boolean;
   readonly authenticated: boolean;
   readonly profileRoster: boolean;
   readonly engineRefusal: string | null | undefined;
-  readonly readOnly: boolean;
-  readonly loginOwner: string | null;
   readonly vouchedPeerDevice: DeviceMatch | null;
 }
 

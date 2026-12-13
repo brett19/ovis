@@ -1,7 +1,7 @@
 import { forwardKind, machineRoute, nonCanonicalPath, type MachineRoute } from "../services/machines/machine-routing.ts";
 import { forwardMachineRequest } from "../services/machines/machine-proxy.ts";
 import { ACCOUNT_OWNER_ONLY, ACCOUNT_PC_OWNER_ONLY, mutatingMethod, proxyReadNeedsDrive } from "../services/access/permission-manager.ts";
-import { shownPairings, subscribeMachineEvents, type MachineEventDocument } from "../services/machines/machine-events.ts";
+import { machineVisibility, shownPairings, subscribeMachineEvents, type MachineEventDocument } from "../services/machines/machine-events.ts";
 import { postedWire, rosterWire, wireMachine, wireMachineEvent, type WireMachine } from "../../../packages/protocol/compact-agents.ts";
 import { isForwardBind, type MachineForwardRequest, type MachineForwardResponse, type MachineRoster, type PcInstallJob, type PcInstallRequest, type PcUpdateAll, type PcUpdateStarted, type SetupAction, type SetupRequest } from "../../../packages/protocol/machines.ts";
 import type { DeviceStore } from "../services/access/devices.ts";
@@ -156,7 +156,6 @@ export const machineEventsQueuedBytes = (): number => {
   return total;
 };
 
-
 interface MachineRequestOptions extends Pick<MachineEventDocument, "preferences" | "herdrSidebar" | "seen" | "pairings"> {
   readonly onRevoke?: ((close: () => void) => () => void) | undefined;
   readonly relayBudget?: EventStreamBudget | undefined;
@@ -173,18 +172,18 @@ export async function handleMachineRequest(request: Request, manager: MachineMan
   const { onRevoke, preferences, herdrSidebar, seen, pairings, relayBudget, readOnly = false, owner = false,
     accountOpensAll = false, source, ovisPort, ownWindow = false } = options;
   const url = new URL(request.url);
-  const route = options.target ?? machineRoute(url.pathname);
+  const route = options.target?.pathname === url.pathname ? options.target : machineRoute(url.pathname);
   const { windowAction: windowPc, parts, path } = route;
   if (windowPc && !ownWindow) return windowPcOnly();
   // A PC's file opens as this PC's /api/fs/file does, from any navigation: reading it changes
   // nothing, and Chrome on Android shows a PDF in the viewer's frame as an "Open" button whose
   // navigation is cross-site. Every other PC route still answers only this app.
-  const fileRead = ["GET", "HEAD"].includes(request.method) && /^\/api\/machines\/[^/]+\/fs\/file$/.test(url.pathname);
+  const fileRead = ["GET", "HEAD"].includes(request.method) && route.id !== undefined && path === "fs/file";
   if (!fileRead && !sameOrigin(request)) return fail("invalid_origin", "Use PC controls from this app", 403);
   // a navigation may open a PC's file from anywhere; another page loading it as a picture may not
   if (fileRead && crossSiteFileRead(request)) return fail("cross_site", "A file is read from this app or opened in a tab, not loaded by another page", 403);
   if (!["GET", "HEAD"].includes(request.method) && request.headers.get("x-herdr-machine") !== "1") return fail("invalid_machine_request", "Use PC controls from this app", 403);
-  // an empty segment is never a route: dropping it would forward `<id>//fs/file` as `fs/file`
+  // A standalone machine request observes the same canonical path rule as the host.
   if (nonCanonicalPath(url.pathname)) return fail("not_found", "not found", 404);
   if (windowPc) {
     setRequestRoute(url.pathname);
@@ -193,6 +192,7 @@ export async function handleMachineRequest(request: Request, manager: MachineMan
   // one rule for every change to this PC's PCs (adding, setting up, approving, updating, turning on or off, removing,
   // its settings): the owner from any device he signed in or paired himself, from this app's own page. A PC's own
   // routes (its panes, workspaces and files, MACHINE_PROXY_PATH) are driven as this PC's are, and keep their rules
+  const visibility = machineVisibility(manager, ownWindow);
   const forwarding = forwardKind(route, request.method, manager, accountOpensAll, ownWindow);
   if (forwarding === "account-records" && !owner) return fail("owner_only", ACCOUNT_OWNER_ONLY, 403);
   if (forwarding === "account-pc" && !owner) return fail("owner_only", ACCOUNT_PC_OWNER_ONLY, 403);
@@ -209,7 +209,7 @@ export async function handleMachineRequest(request: Request, manager: MachineMan
       // as the machine events tell it, for every answer below: without the token values herdr's rows hide
       // (withoutHiddenTokens), and without a PC's own agent_refs (wireMachine)
       // the PCs the own window opened are that window's alone (machine-events.ts `hidden`)
-      const listed = () => ownWindow ? shownPairings(manager.list()) : manager.list().filter((machine) => !manager.ownWindowDrives(machine.id));
+      const listed = () => ownWindow ? shownPairings(manager.list()) : manager.list().filter((machine) => !visibility.hidden?.(machine.id));
       const wire = rosterWire(url.searchParams);
       const shown = () => withoutHiddenTokens(herdrSidebar?.get() ?? null, listed()).map((machine) => wireMachine(machine, { ...wire, compact: false }));
       if (asked.length === 0) {
@@ -310,7 +310,7 @@ export async function handleMachineRequest(request: Request, manager: MachineMan
             retell();
           };
           const wire = rosterWire(url.searchParams);
-          stop = subscribeMachineEvents({ manager, preferences, herdrSidebar, seen, pairings, ...(ownWindow ? {} : { hidden: (id: string) => manager.ownWindowDrives(id) }) },
+          stop = subscribeMachineEvents({ manager, preferences, herdrSidebar, seen, pairings, ...visibility },
             (event) => send(`data: ${JSON.stringify(wireMachineEvent(event, wire))}\n\n`));
           if (closed) { cleanup(); return; }
           // Named SSE event so EventSource clients can observe liveness via addEventListener("heartbeat")
@@ -489,7 +489,7 @@ export async function handleMachineRequest(request: Request, manager: MachineMan
       if (!updateRequestAllowed(request)) return fail("forbidden", MOVE_FROM_PAGE, 403);
       const plans = moveAllPlans(await request.json().catch(() => null), manager.list().length);
       if (!plans) return fail("invalid_body", "Expected { plans: [{ machine_id, revision }] }, each PC once", 400);
-      if (!ownWindow && plans.some(({ machine_id }) => manager.ownWindowDrives(machine_id))) return fail("read_only", "this device can only watch", 403);
+      if (plans.some(({ machine_id }) => visibility.hidden?.(machine_id))) return fail("read_only", "this device can only watch", 403);
       return jsonResponse(await moveAll(manager, plans), 202);
     }
     const id = parts[0]!;
@@ -575,8 +575,7 @@ export async function handleMachineRequest(request: Request, manager: MachineMan
     if (forwarding !== null) {
       // `path` is a finite endpoint literal, never the machine id or an arbitrary suffix.
       setRequestRoute(`/api/machines/:machine_id/${path}`);
-      // a connection that may only watch is refused here as well as at the access check, by the same rule
-      // (index.ts `mutating`): it writes nothing on another PC
+      // Check before borrowing the PC credential even when the machine handler runs on its own.
       if (readOnly && mutatingMethod(request.method)) return fail("read_only", "this device can only watch", 403);
       return await forwardMachineRequest(manager, { request, url, id, path, kind: forwarding, readOnly, owner, herdrSidebar });
     }

@@ -10,16 +10,13 @@ const ACCOUNT_PC_PATH = /^machines\/relay\/account\/(?:check|start|pair)$/;
 const WINDOW_PC_PATH = /^\/api\/machines\/relay\/account\/(open|close|signs|sign)$/;
 
 /**
- * A PC route whose answer can take longer than the proxy's usual 75 s: a worktree's creation waits on
- * git and then an agent's start, and a resume on the agent's start and then the check of its store.
+ * Worktree creation and session resume may wait for an agent to start. A move install gets 200 s.
  */
-// runtime/move/install waits 200 s here: that PC holds the request up to 180 s (dispatch.ts), so an install that ends late is still told
 export const slowMachinePath = (path: string): boolean => path === "worktree/create" || path === "sessions/resume" || path === "runtime/move/install" || path === "pane/side-question";
 
 /**
  * A path no route is spelled as: an empty segment (`//`, or a trailing `/`) or an encoded separator.
- * Path checks match the canonical spelling, and the PC proxy drops empty segments before it
- * forwards, so such a path must be no route at all rather than "some other route".
+ * Admission and forwarding must check exactly the same literal segments.
  */
 export const nonCanonicalPath = (pathname: string): boolean => pathname.includes("//") || (pathname.length > 1 && pathname.endsWith("/")) || /%2f|%5c/i.test(pathname);
 // account/status: a Disconnect here has that PC read its account now (removeDevice.ts refreshConnectedPcs), as the hosted
@@ -31,6 +28,7 @@ const LOCAL_API = /^\/api\/(session|agents|agent-catalog$|agent-catalog\/(?:inst
 /** Keep the original machine segment for admission. A local alias is translated only after admission. */
 export interface MachineRoute {
   readonly kind: "machines";
+  readonly pathname: string;
   readonly parts: readonly string[];
   readonly id: string | undefined;
   readonly path: string;
@@ -64,7 +62,7 @@ export function machineRoute(pathname: string): MachineRoute {
   const timeoutSeconds = pathname === "/api/machines/events" || windowAction === "signs" ? 0
     : path === "runtime/move/install" || path === "machines/relay/account/pair" ? 210
     : slowMachinePath(path) || pathname === "/api/machines/relay/account/pair" ? 180 : 80;
-  return { kind: "machines", parts, id, path, windowAction, localAlias, localPath, timeoutSeconds };
+  return { kind: "machines", pathname, parts, id, path, windowAction, localAlias, localPath, timeoutSeconds };
 }
 
 export type ForwardKind = "api" | "account-records" | "account-pc" | "window-links" | "move";

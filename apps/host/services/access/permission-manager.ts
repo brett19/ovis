@@ -36,6 +36,18 @@ export interface PermissionRefusal {
 
 type EndSubscription = (close: () => void) => () => void;
 
+/** Fields the core needs to recheck the grant when a socket opens and while it stays open. */
+export interface SocketGrant {
+  deviceId: string | undefined;
+  readOnly: boolean;
+  /** An open LAN socket ends when the first device is paired or the relay turns on. */
+  open?: boolean;
+  /** A Portal visitor reconnects through sign-in after this many milliseconds. */
+  recheckMs?: number;
+  /** A grant subject to later refusal ends when that refusal fires. */
+  untilLock?: EndSubscription;
+}
+
 interface GrantSource {
   loopback: boolean;
   forwarded: boolean;
@@ -43,7 +55,7 @@ interface GrantSource {
   untilRefused: EndSubscription | undefined;
 }
 
-/** One authenticated identity, shared by the HTTP handlers, event streams and socket upgrade. */
+/** One request identity, shared by the HTTP handlers, event streams and socket upgrade. */
 export class PermissionManager {
   readonly ownWindow: boolean;
   readonly owner: boolean;
@@ -78,12 +90,12 @@ export class PermissionManager {
   }
 
   /** A socket's authority is rechecked by the core on admission, after the upgrade. */
-  socketGrant(readOnly: boolean) {
+  socketGrant(readOnly: boolean): SocketGrant {
     const { untilRefused } = this.source;
     return { deviceId: this.deviceId, readOnly, ...(untilRefused ? { untilLock: untilRefused } : {}) };
   }
 
-  terminalGrant(bridge: boolean) {
+  terminalGrant(bridge: boolean): SocketGrant {
     return {
       ...this.socketGrant(this.readOnly),
       ...(this.open && !bridge ? { open: true } : {}),

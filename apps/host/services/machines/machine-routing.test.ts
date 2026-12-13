@@ -1,4 +1,5 @@
 import { expect, it } from "bun:test";
+import { machineVisibility } from "./machine-events.ts";
 import { forwardKind, hostTarget, machineRoute, nonCanonicalPath } from "./machine-routing.ts";
 
 const target = (path: string) => hostTarget(new URL(path, "http://localhost"));
@@ -36,4 +37,17 @@ it("forwards only registered operations and keeps the timeout of each hop", () =
   ] as const) {
     expect(machineRoute("/api/machines/" + path).timeoutSeconds).toBe(timeoutSeconds);
   }
+});
+
+it("checks window-only machines again as a device's roster changes", () => {
+  const open = new Set<string>();
+  const registry = { ownWindowDrives: (id: string) => open.has(id) };
+  const device = machineVisibility(registry, false);
+  const ownerWindow = machineVisibility(registry, true);
+  expect(device.hidden?.("desk")).toBe(false);
+  open.add("desk");
+  expect(device.hidden?.("desk")).toBe(true);
+  expect(ownerWindow.hidden).toBeUndefined();
+  open.delete("desk");
+  expect(device.hidden?.("desk")).toBe(false);
 });

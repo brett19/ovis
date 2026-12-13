@@ -23,6 +23,7 @@ function makeSessionRoute(
 ): RouteRequest {
   const url = new URL(path, "http://127.0.0.1:17421");
   const request = new Request(url.toString(), { method: "GET" });
+  const permissions = new PermissionManager(access, { loopback: true, forwarded: false, untilRefused: undefined, portalRecheckMs: undefined });
   return {
     request,
     url,
@@ -38,7 +39,7 @@ function makeSessionRoute(
     } as never,
     relayPeer: undefined,
     target: { kind: "host" },
-    permissions: new PermissionManager(access, { loopback: true, forwarded: false, untilRefused: undefined, portalRecheckMs: undefined }),
+    permissions,
     access,
     bridgeAuthorized: false,
     bridgeUpdatePath: false,
@@ -49,15 +50,15 @@ function makeSessionRoute(
     client: "127.0.0.1",
     pairedDevice: null,
     requestIngress: () => "direct",
-    ownWindow: false,
+    ownWindow: permissions.ownWindow,
     windowCredential: false,
-    joinViewer: { ownWindow: false, since: undefined },
+    joinViewer: { ownWindow: permissions.ownWindow, since: undefined },
     tailscaleControl: false,
     authenticated: true,
     profileRoster: false,
     engineRefusal: undefined,
-    readOnly: access.level === "full" && access.role === "watch",
-    loginOwner: null,
+    readOnly: permissions.readOnly,
+    loginOwner: permissions.loginOwner,
     vouchedPeerDevice: null,
   };
 }
