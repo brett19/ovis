@@ -1,17 +1,14 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync, type Stats } from "node:fs";
-import { join } from "node:path";
 import { freeAgentName } from "./agent-name.ts";
 import { launchedAgents } from "./launched-agents.ts";
 import { agentDriver } from "../agents/agent-driver.ts";
 import { shellAgentExecutable, startShellAgent, type ShellAgentLocator } from "../agents/shell-agents.ts";
-import { cmdLauncher } from "../approvals/cmd.ts";
+export { dshEffortArgs } from "../agents/dsh/dsh-launch.ts";
 import { HerdrError, paneGet, sessionSnapshot } from "../herdr/client.ts";
 import { ovisWriter, startAgent } from "../terminal/input-ledger.ts";
 import { requestFault } from "../herdr/worded-errors.ts";
-import { agentStartArgs } from "../agents/claude/claude-settings-file.ts";
 import type { ApprovalHub } from "../approvals/hub.ts";
 import type { CodexServers } from "../approvals/codex-servers.ts";
-import { DSH_EFFORTS, launchArgsFault } from "../../../packages/protocol/launch-rules.ts";
+import { launchArgsFault } from "../../../packages/protocol/launch-rules.ts";
 import { hcMachine } from "../herdr-core/runtime.ts";
 import { capabilities } from "../runtime/capabilities.ts";
 import { userHome } from "../../../packages/protocol/user-home.ts";
@@ -30,61 +27,6 @@ export function agentFault(agent: AgentPayload | undefined): string | null {
   return agent.args === undefined ? null : launchArgsFault(agent.kind, agent.args as string[]);
 }
 
-/**
- * A dsh-tui launch's arguments without `--effort <level>`, which dsh-tui 0.20.0 has no flag for, and the level they
- * named. Read as launchArgsFault reads them: only before `--` (what follows is passed on as it is), and a level
- * outside DSH_EFFORTS is no level, so nothing the check would refuse is ever saved.
- */
-export function dshEffortArgs(args: readonly string[]): { args: string[]; effort: string | undefined } {
-  const rest: string[] = [];
-  let effort: string | undefined;
-  for (let at = 0; at < args.length; at++) {
-    const arg = args[at]!;
-    if (arg === "--") { rest.push(...args.slice(at)); break; }
-    let value: string | undefined;
-    if (arg === "--effort") value = args[++at] ?? "";
-    else if (arg.startsWith("--effort=")) value = arg.slice("--effort=".length);
-    else { rest.push(arg); continue; }
-    effort = (DSH_EFFORTS as readonly string[]).includes(value) ? value : undefined;
-  }
-  return { args: rest, effort };
-}
-
-/**
- * Starts dsh-tui with its `--effort <level>` saved to `<home>/.dsh-tui/effort.json` instead, the file dsh-tui's own
- * `/effort <id>` writes and its boot reads (lib/types/effortPrefs.js), so the session starts on it and later ones
- * keep it, as after `/effort`; a /settings "default reasoning effort" set in dsh-tui still outranks it there. The
- * file is written just before the command is typed, since dsh-tui reads it as it boots, and put back as it was when
- * the start fails, unless something else wrote it meanwhile (even the same level). One file serves every dsh-tui and
- * none takes a level of its own, so two launches at about the same time may both start on the later level. With no
- * home a chosen level cannot be saved, so dsh-tui is not started.
- */
-async function startDshTui(paneId: string, args: string[], options: { locator?: ShellAgentLocator }, home: string): Promise<number | null> {
-  const { args: rest, effort } = dshEffortArgs(args);
-  if (effort === undefined) return startShellAgent("dsh-tui", paneId, rest, options);
-  if (home === "") throw new Error("the effort level could not be saved to ~/.dsh-tui/effort.json: this server has no home folder (HOME is not set)");
-  const file = join(home, ".dsh-tui", "effort.json");
-  const before = existsSync(file) ? readFileSync(file, "utf8") : null;
-  const written = JSON.stringify({ effort }, null, 2);
-  mkdirSync(join(home, ".dsh-tui"), { recursive: true });
-  writeFileSync(file, written);
-  const same = (stats: Stats, then: Stats): boolean => stats.ino === then.ino && stats.size === then.size && stats.mtimeMs === then.mtimeMs && stats.ctimeMs === then.ctimeMs;
-  const ours = statSync(file);
-  try {
-    return await startShellAgent("dsh-tui", paneId, rest, options);
-  } catch (error) {
-    try {
-      if (existsSync(file) && same(statSync(file), ours) && readFileSync(file, "utf8") === written) {
-        if (before === null) rmSync(file);
-        else writeFileSync(file, before);
-      }
-    } catch (restoreError) {
-      console.warn(`dsh-tui effort: ${file} could not be put back (${restoreError instanceof Error ? restoreError.message : String(restoreError)})`);
-    }
-    throw error;
-  }
-}
-
 type Probe = (kind: string) => Promise<{ version: string | null; executable?: string | null } | null>;
 let approvals: { hub: ApprovalHub; probe: Probe; codex: CodexServers | null } | null = null;
 
@@ -94,15 +36,6 @@ let approvals: { hub: ApprovalHub; probe: Probe; codex: CodexServers | null } | 
  */
 export function useApprovalHub(hub: ApprovalHub | null, probe: Probe = async () => null, codex: CodexServers | null = null): void {
   approvals = hub === null ? null : { hub, probe, codex };
-}
-
-/**
- * The launcher a Codex starts through on its own app server, or undefined for one that starts as before: only where the
- * runtime can run a launcher (herdr-core), on this PC, never on Windows, and for the versions it was measured on.
- */
-async function codexLauncher(paneId: string, args: string[] | undefined, platform: string): Promise<string | undefined> {
-  if (approvals?.codex == null || !capabilities().launcher || hcMachine() !== null || platform === "win32") return undefined;
-  return approvals.codex.launch(paneId, args, (await approvals.probe("codex"))?.version ?? null) ?? undefined;
 }
 
 let aliasOf: (kind: string) => Promise<string | null> = async () => null;
@@ -119,13 +52,13 @@ export function readAgentAliases(read: (kind: string) => Promise<string | null>)
 export async function agentLaunch(paneId: string, agent: AgentPayload, launched?: (pid: number) => void, locator?: ShellAgentLocator, options: { platform?: string; settingsDir?: string; home?: string; resumeLock?: ResumeLock; socket?: string } = {}): Promise<{ agent_started: true } | { agent_started: false; error: { code: string; message: string } }> {
   const kind = agent.kind as string;
   const { launch } = agentDriver(kind);
-  let program: string | undefined;
+  let launcher: { program: string; abandon(): void } | undefined;
   let resumeLock: ResumeLock | undefined;
   try {
     const plain = agent.args as string[] | undefined;
     const shell = launch.shell;
-    const cmd = launch.launcher === "mod";
-    const coreCmd = cmd && capabilities().launcher;
+    const mod = launch.shell && launch.mod;
+    const coreCmd = mod && capabilities().launcher;
     // another machine of the core: its path would be this PC's, and its start is never seen there (no pids)
     if (shell && hcMachine() !== null) return { agent_started: false, error: { code: "other_machine", message: `${kind} starts only on the PC that runs Ovis` } };
     if (shell && !coreCmd && options.socket !== undefined) return { agent_started: false, error: { code: "agent_pane_unsupported", message: `${kind} starts only in the herdr this server serves` } };
@@ -144,28 +77,27 @@ export async function agentLaunch(paneId: string, agent: AgentPayload, launched?
     if (approvals !== null && approvals.hub.handles(kind) && hcMachine() === null) {
       const probe = await approvals.probe(kind);
       const cmdPath = capabilities().launcher && (options.platform ?? process.platform) !== "win32" ? probe?.executable : null;
-      args = approvals.hub.launchArgs(kind, paneId, plain, !cmd || cmdPath ? probe?.version ?? null : null, await paneCwd());
-      if (cmd && cmdPath && args?.[0] === "--mod" && args[1] && args.length === (plain?.length ?? 0) + 2) {
-        program = cmdLauncher(args[1], cmdPath, plain ?? []);
-      }
+      args = approvals.hub.launchArgs(kind, paneId, plain, !mod || cmdPath ? probe?.version ?? null : null, await paneCwd());
+      if (mod && cmdPath) launcher = mod(approvals.hub, paneId, cmdPath, args, plain);
     }
     if (shell && !coreCmd) {
       const shellOptions = locator ? { locator } : {};
-      const pid = launch.effortFile && args !== undefined
-        ? await startDshTui(paneId, args, shellOptions, options.home ?? userHome())
-        : await startShellAgent(kind, paneId, args, shellOptions);
+      const start = (params: string[] | undefined) => startShellAgent(kind, paneId, params, shellOptions);
+      const pid = launch.start && args !== undefined ? await launch.start(args, options.home ?? userHome(), start) : await start(args);
       if (pid !== null) launched?.(pid);
     }
     else {
       const given = typeof agent.name === "string" && agent.name.length > 0 ? agent.name : null;
       // on Windows a Claude Code's inline JSON --settings goes as a file's path (apps/host/agents/claude/claude-settings-file.ts)
-      const startArgs = args === undefined ? undefined : agentStartArgs(kind, args, { platform: options.platform, dir: options.settingsDir });
+      const startArgs = !launch.shell && launch.args && args ? launch.args(kind, args, { platform: options.platform, dir: options.settingsDir }) : args;
       // an agent only an alias names (#3727) starts by that file where the start line quotes the name, which no shell
       // expands as an alias; herdr types the name as it is. Without the Codex launcher, which starts `codex` by name.
-      const aliased = program === undefined && coreCmdProgram === null && capabilities().launcher && hcMachine() === null ? await aliasOf(kind) : null;
-      if (aliased === null && launch.launcher === "app-server") program = await codexLauncher(paneId, startArgs, options.platform ?? process.platform);
+      const aliased = launcher === undefined && coreCmdProgram === null && capabilities().launcher && hcMachine() === null ? await aliasOf(kind) : null;
+      if (!launch.shell && launch.program && aliased === null && approvals?.codex && capabilities().launcher && hcMachine() === null && (options.platform ?? process.platform) !== "win32") {
+        launcher = launch.program(approvals.codex, paneId, startArgs, (await approvals.probe(kind))?.version ?? null);
+      }
       // a Command Code started with the Ovis mod runs through its launcher (cmdLauncher) above
-      const executable = program ?? coreCmdProgram ?? undefined;
+      const executable = launcher?.program ?? coreCmdProgram ?? undefined;
       // herdr refuses a name another agent holds. Two creations at once can pick the same
       // free one: the refused one picks again. It also refuses a pane whose shell is not up
       // yet (`agent_pane_busy`, herdr 0.9.3), which a pane made a moment ago can be.
@@ -197,8 +129,7 @@ export async function agentLaunch(paneId: string, agent: AgentPayload, launched?
     return { agent_started: true };
   } catch (error) {
     // a launcher that never ran: its folder goes, and Ovis stops waiting for its server
-    if (program !== undefined && launch.launcher === "app-server") approvals?.codex?.abandon(paneId, program);
-    if (program !== undefined && launch.launcher === "mod") approvals?.hub.forget(paneId);
+    launcher?.abandon();
     return {
       agent_started: false,
       error: requestFault(error, "agent_start_failed"),

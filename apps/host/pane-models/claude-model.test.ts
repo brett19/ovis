@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { parseConversationMetadata } from "../panes/conversation-metadata.ts";
 import { ConversationReadPending } from "../agents/common/conversation-shared.ts";
 import { claudeChoices, claudeModelControl, claudeModelList, initializeModels, type ClaudeModelSources } from "./claude-model.ts";
-import { ModelChangeFailed } from "./model-control.ts";
+import { ModelChangeFailed } from "../agents/common/model-control.ts";
 
 const fixture = (name: string) => readFileSync(new URL(`../fixtures/${name}`, import.meta.url), "utf8");
 // Claude Code 2.1.330's answer to `initialize`, and its transcript as recorded: /model sonnet, /effort high, /model

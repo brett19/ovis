@@ -6,7 +6,7 @@
  */
 import type { PaneModelChoice, PaneModelState } from "../../../packages/protocol/pane-model.ts";
 import { omoControlCall } from "../agents/omo/omo-control.ts";
-import { ModelChangeFailed, type MayWrite, type ModelChange, type ModelControl } from "./model-control.ts";
+import { ModelChangeFailed, type MayWrite, type ModelChange, type ModelControl } from "../agents/common/model-control.ts";
 
 type Json = Record<string, unknown>;
 const isObject = (value: unknown): value is Json => typeof value === "object" && value !== null && !Array.isArray(value);

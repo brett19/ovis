@@ -203,7 +203,7 @@ export function piListsTemplate(pane: HerdrPane, text: string): boolean {
  * the agent's own session picker never opens under Chat.
  */
 function olderAppResume(agent: string, commands: readonly SlashCommand[], text: string): boolean {
-  return /^\/resume$/iu.test(text.trim()) && agentDriver(agent).history !== null
+  return /^\/resume$/iu.test(text.trim()) && agentDriver(agent).resume !== undefined
     && commands.some((row) => (row.trigger ?? "/") === "/" && row.source === "builtin" && row.name === "resume");
 }
 

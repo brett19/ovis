@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { HerdrPane, InteractivePrompt, SessionSnapshot } from "../../../packages/protocol/protocol.ts";
+import { agentDriver } from "../agents/agent-driver.ts";
 import { labelledAgent } from "../../../packages/protocol/supported-agents.ts";
 import { ompTranscriptPath, paneRunsOmo } from "./transcript-paths.ts";
 import { ConversationNotStarted } from "../agents/common/conversation-shared.ts";
@@ -62,7 +63,9 @@ export function codexQuestionsCollapsed(screen: string): boolean {
  */
 /** `sent`: what the chat last sent to the pane, and `working`: whether its agent is under a turn, for a message Claude Code holds back (parseClaudeHeld) */
 export function parseInteractivePrompt(agent: string, screen: string, omoAsk: OmoAsk | null = null, omoTrusted = true, omoOpen: OmoAsk[] = [], sent: string | null = null, working = false): InteractivePrompt | null {
-  const parsed = parsePrompt(agent, screen, omoAsk, omoTrusted, omoOpen, sent, working);
+  const reader = agentDriver(agent).prompt;
+  const parsed = reader ? reader.parse(screen, omoAsk, omoTrusted, omoOpen, sent, working)
+    : parsePrompt(agent, screen, omoAsk, omoTrusted, omoOpen, sent, working);
   return parsed ? publicPrompt(parsed) : null;
 }
 
@@ -521,7 +524,8 @@ export async function readKnownPrompt(
     return heldOnly(parsed) && !approvalHub?.held(paneId).length ? null : parsed;
   };
   let prompt = piNative ? publicPrompt(piNative) : parseDrawn(screen);
-  if ((agent === "letta" || agent === "agy" || agent === "devin" || agent === "kiro") && prompt && !parsedByPublicPrompt.get(prompt)?.responder.startsWith(`${agent}-`)) prompt = null;
+  const owns = agentDriver(agent).prompt?.owns;
+  if (prompt && owns && !owns(parsedByPublicPrompt.get(prompt)?.responder)) prompt = null;
   let rebind = (card: InteractivePrompt): InteractivePrompt | null => card;
   if (prompt && agent === "omp") {
     const read = await withOmpMarkdown(paneId, pane.cwd ?? "", prompt, markdown === true, ompBindings);

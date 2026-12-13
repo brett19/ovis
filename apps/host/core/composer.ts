@@ -7,6 +7,8 @@ import { AGENT_INPUT_DRAFT_MESSAGE, CLAUDE_FOLDED_DRAFT_MESSAGE, FALLBACK_ENTER_
 import { HerdrError, paneGet, paneProcessInfo, paneRead, paneScrollInfo, type ProcessInfo, faultOf, type HerdrFailureView } from "../herdr/client.ts";
 import { admitted, liveRequest, ovisWriter, promptAgent, sendKeys, sendText, type Writer } from "../terminal/input-ledger.ts";
 import { mirrorInput } from "../terminal/mirror-input.ts";
+import { closeMention } from "../agents/common/command-driver.ts";
+export { closeMention };
 import { agentDriver } from "../agents/agent-driver.ts";
 import { resolveAgent, typingRoots } from "../agents/common/pane-context.ts";
 import { paneAgentOf } from "../panes/pane-agent.ts";
@@ -14,7 +16,7 @@ import { claudeProcesses } from "../panes/transcript-claude.ts";
 import { paneProcessRoots } from "../panes/transcript-paths.ts";
 import { claudeRestoredPaste } from "../agents/claude/claude-store.ts";
 import type { CommandSend } from "../panes/outcome.ts";
-import { commandDataRoute, sendCodexTextAsData, sendCommandAsData } from "../panes/command-data-send.ts";
+import { commandDataRoute, sendTextAsData, sendCommandAsData } from "../panes/command-data-send.ts";
 import { processStartedAt } from "../platform/process-start.ts";
 import { isOmpProcess, ompLoadsIntegration } from "../agents/omp/omp.ts";
 import { processEnviron } from "../platform/process-env.ts";
@@ -59,29 +61,6 @@ const RESTORED_CLEAR_GAP_MS = 200;
 const RESTORED_CLEAR_SETTLE_MS = 300;
 
 const RESTORED_CLEAR_RESERVE_MS = 2_000;
-
-/**
- * A message whose last word is an `@file` mention leaves the agent's file suggestions open over
- * it, and the Enter after the paste takes the suggestion instead of sending: the message stays in
- * the input box (Claude Code 2.1.295, #404). A space after the mention closes them first; a
- * payload already in bracketed-paste markers gets it inside them.
- */
-export const closeMention = (text: string): string => {
-  const open = text.startsWith("\u001b[200~") ? "\u001b[200~" : "";
-  const close = open && text.endsWith("\u001b[201~") ? "\u001b[201~" : "";
-  const body = text.slice(open.length, text.length - close.length);
-  return /(?:^|\s)@\S+$/.test(body) ? `${open}${body} ${close}` : text;
-};
-
-/**
- * Whether a chat message may go to Codex as data (its server's turn/start or turn/steer) rather than typed: sent as it
- * was written (`sent`, after the agent's own shaping), and nothing the TUI reads itself: a shell command, a slash
- * command, a mention, a $skill, or a path (a pasted picture, which the TUI attaches), also one named by a picture's
- * file name alone, quoted or relative.
- */
-export const codexTakesAsData = (text: string, sent: string): boolean =>
-  sent === text && closeMention(sent) === text && !/(?:^|\s)[!/@$]\S*/u.test(text)
-  && !/\.(?:png|jpe?g|gif|webp|bmp|tiff?|heic|svg)(?![\p{L}\p{N}_])/iu.test(text);
 
 /**
  * The longest line the terminal's input line types raw; a longer one goes to the pane's agent as its prompt.
@@ -834,9 +813,9 @@ export function createSubmitText({ currentLifetime, options, lastTyped, attachme
         // a Codex on the server Ovis started for it takes plain text as a turn of its thread, at rest: nothing joins what
         // is typed in its own box, and none of its own screens takes it. Into a turn that thread runs, a message sent at
         // once is typed as before: it is the user's own send
-        if (pane && agent === "codex" && !command && clearDraft === undefined && !sendAnyway && codexTakesAsData(text, sent)) {
+        if (pane && !command && clearDraft === undefined && !sendAnyway && agentDriver(agent).text?.accepts(text, sent)) {
           if (expectedTarget !== undefined) requireTarget(await paneGet(paneId));
-          const viaData = await sendCodexTextAsData(pane, text, () => {
+          const viaData = await sendTextAsData(pane, text, () => {
             try { inTime(); } catch (error) { refused = error; return false; }
             return mayType() && liveRequest(paneId, writer);
           });

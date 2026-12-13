@@ -10,7 +10,7 @@ import { coreConnection } from "../herdr-core/runtime.ts";
 import { lostAtHc } from "../herdr-core/core-wire-parts.ts";
 import { handOverHeld } from "../herdr/channel.ts";
 import { admitted, inputLedger, ovisWriter, type Writer } from "../terminal/input-ledger.ts";
-import type { CommandRefusal, CommandRefusalCode } from "./model-control.ts";
+import type { CommandRefusal, CommandRefusalCode } from "../agents/common/model-control.ts";
 
 const FREE_INPUT_MS = 5_000;
 

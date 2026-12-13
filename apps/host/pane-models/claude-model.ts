@@ -17,7 +17,7 @@
 import { homedir } from "node:os";
 import type { PaneModelChoice, PaneModelState } from "../../../packages/protocol/pane-model.ts";
 import { coreConnection } from "../herdr-core/runtime.ts";
-import { ModelChangeFailed, type CommandRefusal, type ModelChange, type ModelControl } from "./model-control.ts";
+import { ModelChangeFailed, type CommandRefusal, type ModelChange, type ModelControl } from "../agents/common/model-control.ts";
 
 /** One model of Claude's `initialize` answer, as much of it as is read here. */
 export interface ClaudeModelInfo {

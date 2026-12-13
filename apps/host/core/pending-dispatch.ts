@@ -5,8 +5,9 @@
  * the same objects its queue, leases and receipts live in, so a message typed here is one the delivery holds.
  */
 import { servedStatus } from "../approvals/codex.ts";
-import { codexDisagrees, sendCodexTextAsData } from "../panes/command-data-send.ts";
-import { ClaudeDialogRefusal, closeBackslash, closeMention, codexTakesAsData, freeAgentInput, freeClaudeBox, freeHermesInput, InputDraftError, modelSwitchText, ompStartingUntil, pendingFault, refusedFirstWrite, untilOmpReported } from "./composer.ts";
+import { agentDriver } from "../agents/agent-driver.ts";
+import { codexDisagrees, sendTextAsData } from "../panes/command-data-send.ts";
+import { ClaudeDialogRefusal, closeBackslash, closeMention, freeAgentInput, freeClaudeBox, freeHermesInput, InputDraftError, modelSwitchText, ompStartingUntil, pendingFault, refusedFirstWrite, untilOmpReported } from "./composer.ts";
 import { grokEcho, grokQueue, sendGrokQueuedNow } from "./grok-queue.ts";
 import type { Client } from "./connections.ts";
 import type { AgentStatus, HerdrPane } from "../../../packages/protocol/protocol.ts";
@@ -139,16 +140,16 @@ export function createPendingTextDispatch({ options, lastTyped, queueHeld, cardW
       if ((automatic || queued) && cardWaiting(paneId)) {
         throw new HerdrError("pending_wait", "The agent is waiting for an answer in the terminal");
       }
-      // a Codex on the server Ovis started for it takes plain text at rest as a turn of its thread (sendCodexTextAsData):
+      // a Codex on the server Ovis started for it takes plain text at rest as a turn of its thread (sendTextAsData):
       // nothing joins what is typed in its own box, and the pane's next message waits for that turn's own end
-      if (context.identity.agent === "codex" && !context.working && context.agentInFront && !context.collapsed && codexTakesAsData(text, sent)) {
+      if (!context.working && context.agentInFront && !context.collapsed && agentDriver(context.identity.agent).text?.accepts(text, sent)) {
         // the rollout this send's receipt is read from, should Codex not answer (reconcileCodexDeliveries)
         const anchor = nativeItem ? await prepareCodexReceipt(paneId, context.identity) : null;
         // the Codex this message was bound to, by its start: one that took its PID meanwhile gets nothing
         await sameStart(identity);
         const clientId = crypto.randomUUID(), at = Date.now();
         let stopped: HerdrError | undefined;
-        const viaData = await sendCodexTextAsData(context.pane, text, () => {
+        const viaData = await sendTextAsData(context.pane, text, () => {
           authorizePending(owner, paneId, lease);
           if (row.withdrawn?.()) stopped = new HerdrError("pending_discarded", "This message was discarded before it went; nothing was sent");
           else if (Date.now() - arrivedAt > (options.submitDeadlineMs ?? SUBMIT_DEADLINE_MS)) stopped = new HerdrError("submit_timeout", "The pending message waited too long; nothing was sent");
@@ -191,7 +192,7 @@ export function createPendingTextDispatch({ options, lastTyped, queueHeld, cardW
       let prompt: PromptPiece[] = [{ pasted: closeMention(sent) }];
       watch = startOpenCodeWatch(context.pane, command, options.openCodeStateDir);
       if (interruptWorkingCodex && nativeItem && context.working && context.agentInFront && context.identity.agent === "codex"
-        && !context.collapsed && !command && codexTakesAsData(text, sent)) {
+        && !context.collapsed && !command && agentDriver(context.identity.agent).text?.accepts(text, sent)) {
         const argv = context.processes?.foreground_processes?.find((p) => p.pid === context.identity.processPid)?.argv ?? [];
         const target = options.codexServers?.steerTarget(paneId, argv);
         if (target && !codexDisagrees(context.pane, target.threadId)) {

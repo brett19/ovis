@@ -40,7 +40,7 @@ import { opencodeDatabasePath } from "../agents/opencode/opencode.ts";
 import { environmentHome } from "../../../packages/protocol/user-home.ts";
 import { defaultPiSessionReader, PI_CACHE_ENTRIES, PI_HEADER_DEADLINE_MS, PiMetadataBusy, PiMetadataDeadline, type PiSessionReader } from "../agents/pi/pi-session-metadata.ts";
 import type { PiLabel } from "../agents/pi/pi-session-label.ts";
-import { STORED_SESSION_ARG, STORED_SESSION_ID } from "./session-resume.ts";
+import { STORED_SESSION_ID } from "./session-resume.ts";
 import { interactiveCodexRollout } from "../agents/codex/codex-rollout-paths.ts";
 
 export const HEAD_BYTES = 64 * 1024;
@@ -62,7 +62,7 @@ const BUSY_TIMEOUT_MS = 250;
 export { SESSION_HISTORY_AGENTS } from "../../../packages/protocol/session-history.ts";
 
 export function isSessionHistoryAgent(value: string): value is SessionHistoryAgent {
-  return agentDriver(value).history !== null;
+  return agentDriver(value).resume !== undefined;
 }
 
 export interface SessionHistoryOptions {
@@ -116,13 +116,14 @@ function iso(value: unknown, unit: "ms" | "s" = "ms"): string | null {
 }
 
 function row(agent: SessionHistoryAgent, id: string, fields: { title?: string | null; firstMessage?: string | null; startedAt?: string | null; updatedAt: string }): Row {
+  const argv = agentDriver(agent).resume?.argv(id);
   return {
     id,
     title: clip(fields.title ?? null, TITLE_CHARS),
     firstMessage: clip(fields.firstMessage ?? null, MESSAGE_CHARS),
     startedAt: fields.startedAt ?? null,
     updatedAt: fields.updatedAt,
-    resume: STORED_SESSION_ID.test(id) ? { argv: [agent, STORED_SESSION_ARG[agent], id] } : null,
+    resume: argv ? { argv } : null,
   };
 }
 

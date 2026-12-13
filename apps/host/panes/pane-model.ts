@@ -4,7 +4,7 @@
  * and the answer is what the agent reports right after: nothing here guesses a value.
  */
 import { changeApplied, type PaneModelChange } from "../../../packages/protocol/pane-model.ts";
-import { AGENT_CHANGED, CHOICE_LOST, ModelChangeFailed, offersChange, type ModelControl } from "../pane-models/model-control.ts";
+import { AGENT_CHANGED, CHOICE_LOST, ModelChangeFailed, offersChange, type ModelControl } from "../agents/common/model-control.ts";
 import { badRequest, conflictResponse, jsonResponse, readJsonObject, setRequestRoute } from "../platform/http.ts";
 import { errorResponse } from "../herdr/worded-errors.ts";
 

@@ -187,7 +187,7 @@ export async function startShellAgent(kind: string, paneId: string, args: string
     // the look at the shell runs once the pane's write gate admitted the line, held until it is typed: a typing lease's
     // holder could start a program in that shell meanwhile (apps/host/terminal/input-ledger.ts)
     await admitted(paneId, ovisWriter("agent"), async () => {
-      if (launch.launcher !== "mod") return undefined;
+      if (!launch.shell || !launch.mod) return undefined;
       // Looking up the executable can run a login shell. Read the pane after that wait, just before writing.
       const info = await processInfo(paneId);
       const shellPid = info?.shell_pid;

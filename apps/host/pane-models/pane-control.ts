@@ -14,131 +14,19 @@
  * `admitted`): it waits out another connection's typing lease, checks its binding there, and is told to the input
  * ledger once, when its request goes. A change whose binding no longer holds sends nothing and is never typed instead.
  */
-import { createHmac, randomBytes } from "node:crypto";
-import { statSync } from "node:fs";
 import { agentDriver } from "../agents/agent-driver.ts";
-import { servedConnection, type Connection } from "../approvals/codex.ts";
-import { codexDisagrees } from "../panes/command-data-send.ts";
+import { modelBinding, type LiveControl } from "../agents/agent-model.ts";
 import { omoPaneSocket } from "../panes/omo-pane-socket.ts";
 import { paneConversation } from "../panes/conversation.ts";
 import { paneGet } from "../herdr/client.ts";
 import { admitted, liveRequest, ovisWriter, type Writer } from "../terminal/input-ledger.ts";
-import { agentSessionKey, samePaneSession } from "../../../packages/protocol/live-session.ts";
-import type { PaneModelVia } from "../../../packages/protocol/pane-model.ts";
+import { samePaneSession } from "../../../packages/protocol/live-session.ts";
 import type { HerdrPane } from "../../../packages/protocol/protocol.ts";
-import { bridgeState, piForegroundBridge, type PiForegroundBridge } from "../agents/pi/pi.ts";
 import { claudeModelControl, claudeModelList } from "./claude-model.ts";
-import { AGENT_CHANGED, CHOICE_LOST, ModelChangeFailed, offersChange, type ModelControl, type MayWrite } from "./model-control.ts";
+import { CHOICE_LOST, ModelChangeFailed, offersChange, type ModelControl } from "../agents/common/model-control.ts";
 import { omoModelControl } from "./omo-model.ts";
 import { piModelControl } from "./pi-model.ts";
 import { canTypeTerminalCommand, getTerminal, typeTerminalCommand } from "./type-command.ts";
-
-/**
- * What a live control was resolved for: `holds` asks again whether the pane still shows it (its terminal, and the
- * thread, socket or process of its channel), and `lost` is what the user reads when it no longer does.
- */
-interface Binding {
-  readonly token: string;
-  connected(): boolean;
-  holds(): Promise<boolean>;
-  readonly lost: string;
-}
-
-/** A control whose requests go as data on a channel of the agent's own, each asking `mayWrite` right before it goes. */
-interface LiveControl {
-  readonly binding: Binding;
-  control(mayWrite: MayWrite): ModelControl;
-}
-
-const codexWords: Record<"refused" | "unsent" | "unknown", string> = {
-  refused: "Codex refused the change",
-  unsent: "Codex shows another conversation in this pane now; change the model in its terminal",
-  unknown: "Codex did not answer the change; check its terminal",
-};
-
-const bindingKey = randomBytes(32);
-const launches = new WeakMap<Connection, string>();
-
-function modelBinding(pane: HerdrPane, via: PaneModelVia, ...channel: (string | number | null)[]): string {
-  const identity = [pane.pane_id, pane.terminal_id, pane.agent, agentSessionKey(pane.agent_session), via, ...channel];
-  return createHmac("sha256", bindingKey).update(JSON.stringify(identity)).digest("base64url");
-}
-
-/**
- * The file a socket path names now (device, inode and its change time to the nanosecond): a listener made again at the
- * same path is another file, even where the file system gives it the inode number just freed.
- */
-const socketFile = (path: string): string | null => {
-  try { const { dev, ino, ctimeNs } = statSync(path, { bigint: true }); return `${dev}:${ino}:${ctimeNs}`; } catch { return null; }
-};
-
-/**
- * A Codex on the server Ovis started for it, bound to Ovis's connection to that server and the thread the pane shows
- * now: a launch that took the pane's place since, even one resuming the same thread, is another connection.
- */
-function codexLive(pane: HerdrPane): LiveControl | null {
-  const connection = servedConnection(pane.pane_id);
-  const threadId = connection?.status()?.threadId;
-  if (connection === null || threadId === undefined || codexDisagrees(pane, threadId)) return null;
-  const launch = launches.get(connection) ?? crypto.randomUUID();
-  launches.set(connection, launch);
-  const connected = () => !connection.closed && servedConnection(pane.pane_id) === connection && connection.status()?.threadId === threadId;
-  const binding: Binding = {
-    token: modelBinding(pane, "codex", launch, threadId),
-    connected,
-    holds: async () => samePaneSession(pane, await paneGet(pane.pane_id).catch(() => null)) && connected(),
-    lost: codexWords.unsent,
-  };
-  return {
-    binding,
-    control: (mayWrite) => ({
-      read: refresh => connection.modelState(refresh),
-      change: async (change) => {
-        const answer = await connection.changeSettings(threadId, change, mayWrite);
-        if (answer !== "applied") throw new ModelChangeFailed(codexWords[answer]);
-      },
-    }),
-  };
-}
-
-/** Where herdr names no pi session, the extension's session file identifies it. */
-async function piExtensionSession(bridge: PiForegroundBridge): Promise<string | null> {
-  const state = await bridgeState(bridge.socket);
-  return state?.pid === bridge.pid && typeof state.sessionFile === "string" && state.sessionFile !== "" ? state.sessionFile : null;
-}
-
-async function socketLive(pane: HerdrPane): Promise<LiveControl | null> {
-  const socket = await omoPaneSocket(pane);
-  if (socket !== null) {
-    const file = socketFile(socket);
-    if (file === null) return null;
-    const connected = () => socketFile(socket) === file;
-    const token = modelBinding(pane, "omo", socket, file);
-    // OmO can resume a different session on the same listener. Its get_state names that session when available.
-    return {
-      binding: { token, connected, holds: async () => await omoPaneSocket(pane) === socket && connected(), lost: AGENT_CHANGED },
-      control: (mayWrite) => omoModelControl(socket, mayWrite, (id, path) => modelBinding(pane, "omo", socket, file, id, path)),
-    };
-  }
-  if (pane.agent !== "pi") return null;
-  const bridge = await piForegroundBridge(pane.pane_id);
-  if (bridge === null) return null;
-  const file = socketFile(bridge.socket);
-  if (file === null) return null;
-  const session = pane.agent_session == null ? await piExtensionSession(bridge) : null;
-  if (pane.agent_session == null && session === null) return null;
-  const connected = () => socketFile(bridge.socket) === file;
-  const holds = async () => samePaneSession(pane, await paneGet(pane.pane_id).catch(() => null))
-    && (session === null || await piExtensionSession(bridge) === session) && connected();
-  const front = async () => {
-    const now = await piForegroundBridge(pane.pane_id);
-    return now?.pid === bridge.pid && now.socket === bridge.socket && await holds() ? now : null;
-  };
-  return {
-    binding: { token: modelBinding(pane, "pi", bridge.pid, bridge.socket, file, session), connected, holds, lost: AGENT_CHANGED },
-    control: (mayWrite) => piModelControl(pane.pane_id, front, undefined, mayWrite),
-  };
-}
 
 /** The pane's input lane (core/input.ts `serialize`): one write into a pane at a time, in the order they came. */
 export type PaneLane = <T>(paneId: string, task: () => Promise<T>) => Promise<T>;
@@ -234,7 +122,10 @@ export async function terminalModelReason(paneId: string): Promise<string | null
 export async function paneControl(paneId: string, lane: PaneLane, confirm?: ConfirmModelSwitch, writer: Writer = ovisWriter("http")): Promise<ModelControl | null> {
   const pane = await paneGet(paneId);
   const { model } = agentDriver(pane.agent);
-  if (model === "claude") return canTypeTerminalCommand() ? await claudeTerminalControl(pane, confirm) : null;
-  const live = model === "codex" ? codexLive(pane) : model === "socket" ? await socketLive(pane) : null;
-  return live === null ? null : atTheGate(paneId, lane, writer, live);
+  if (!model) return null;
+  return model(pane, {
+    live: channel => atTheGate(paneId, lane, writer, channel),
+    omoSocket: omoPaneSocket, omo: omoModelControl, pi: piModelControl,
+    claude: () => canTypeTerminalCommand() ? claudeTerminalControl(pane, confirm) : Promise.resolve(null),
+  });
 }
