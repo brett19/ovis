@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, setSystemTime, spyOn } from "bun:test";
+import { afterEach, describe, expect, it, jest, setSystemTime, spyOn } from "bun:test";
 import * as fs from "node:fs";
 import { appendFileSync, chmodSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -3791,5 +3791,118 @@ describe("ClaudeSubagentStatus, a turn Claude Code ends with no turn_duration wh
         expect([hooked, status.loopHolds("p1"), status.restsOn("p1")]).toEqual([hooked, false, true]);
       } finally { status.stop(); }
     }
+  });
+});
+
+describe("ClaudeSubagentStatus periodic poll off event loop (#5891)", () => {
+  const pane = (paneId = "p1"): HerdrPane => ({ pane_id: paneId, agent: "claude", agent_session: { agent: "claude", kind: "id", source: "hook", value: paneId }, cwd: "/work", agent_status: "idle", focused: false, revision: 1 }) as HerdrPane;
+
+  it("issues zero synchronous lstatSync calls on the main thread during steady periodic polls (#5891)", async () => {
+    const s = session();
+    const files: string[] = [];
+    for (let i = 0; i < 20; i++) {
+      const f = s.agent(`a${i}`, { steps: [[1, 1]] });
+      if (i < 19) s.notify(`a${i}`, 2);
+      files.push(f);
+    }
+    const now = Date.now();
+    const old = new Date(now - 5_000);
+    const dir = join(s.path.replace(/\.jsonl$/, ""), "subagents");
+    for (const p of [...files, s.path, dir]) utimesSync(p, old, old);
+    // Start clock past kernel ctimeMs updated by utimesSync so certification sees quiet files
+    let clock = Date.now() + 5_000;
+    const status = new ClaudeSubagentStatus({
+      resolve: async () => ({ path: s.path, startedAt: null }),
+      onChange: () => {},
+      now: () => clock,
+      pollMs: 50,
+    });
+    try {
+      await status.refresh([pane()]);
+      expect(status.countOf("p1")).toBe(1);
+      // Second poll certifies tracked.sig and tracked.fastSig once tracked.watch stabilizes
+      await status.pollAsync();
+      const lstats = spyOn(fs, "lstatSync");
+      try {
+        jest.useFakeTimers();
+        status.start();
+        clock += 2_000;
+        jest.advanceTimersByTime(50);
+        jest.useRealTimers();
+        await status.pollAsync();
+        expect(lstats.mock.calls.length).toBe(0);
+        // Even when parent transcript changes, pollAsync stats all agent files off the event loop (0 sync lstats on agent-*)
+        s.prompt(10);
+        clock += 2_000;
+        await status.pollAsync();
+        const agentSyncLstats = lstats.mock.calls.filter(([p]) => String(p).includes("agent-a")).length;
+        expect(agentSyncLstats).toBe(0);
+      } finally {
+        jest.useRealTimers();
+        lstats.mockRestore();
+      }
+    } finally { status.stop(); }
+  });
+
+  it("detects running subagent completion, new subagent spawn, and resumed ended subagent via pollAsync (#5891)", async () => {
+    const s = session();
+    const ended = s.agent("e1", { steps: [[1, 1]] });
+    s.notify("e1", 2);
+    const active = s.agent("r1", { steps: [[1, 1]] });
+    const now = Date.now();
+    const old = new Date(now - 5_000);
+    const dir = join(s.path.replace(/\.jsonl$/, ""), "subagents");
+    for (const p of [ended, active, s.path, dir]) utimesSync(p, old, old);
+    let clock = now;
+    const counts: number[] = [];
+    const status = new ClaudeSubagentStatus({
+      resolve: async () => ({ path: s.path, startedAt: null }),
+      onChange: (_, running) => counts.push(running),
+      now: () => clock,
+    });
+    try {
+      await status.refresh([pane()]);
+      expect(counts).toEqual([1]);
+      // Active subagent ends via its own file (detected on next fast tick)
+      appendFileSync(active, json({ type: "assistant", timestamp: at(3), message: { id: "end", stop_reason: "end_turn", content: [{ type: "text", text: "done" }] } }));
+      utimesSync(active, old, old);
+      clock += 2_000;
+      await status.pollAsync();
+      expect(counts).toEqual([1, 0]);
+      // Ended subagent modified externally without touching parent: detected once ENDED_RECHECK_MS passes
+      s.work("e1", 5, 1);
+      utimesSync(ended, old, old);
+      clock += 31_000;
+      await status.pollAsync();
+      expect(counts).toEqual([1, 0, 1]);
+    } finally { status.stop(); }
+  });
+
+  it("avoids duplicate lstatSync calls inside scanWork and skips redundant after-signature on active writes (#5891)", async () => {
+    const s = session();
+    const files: string[] = [];
+    for (let i = 0; i < 10; i++) {
+      const f = s.agent(`w${i}`, { steps: [[1, 1]] });
+      files.push(f);
+    }
+    const now = Date.now();
+    const fresh = new Date(now - 100);
+    const dir = join(s.path.replace(/\.jsonl$/, ""), "subagents");
+    for (const p of [...files, s.path, dir]) utimesSync(p, fresh, fresh);
+    const status = new ClaudeSubagentStatus({
+      resolve: async () => ({ path: s.path, startedAt: null }),
+      onChange: () => {},
+      now: () => now,
+    });
+    try {
+      await status.refresh([pane()]);
+      const lstats = spyOn(fs, "lstatSync");
+      try {
+        status.poll();
+        // Fixed code runs 10 in before signature + 10 in claudeSubagentState (eliminating scanWork duplicates and redundant after signature)
+        const agentJsonlStats = lstats.mock.calls.filter(([p]) => String(p).endsWith(".jsonl") && String(p).includes("agent-w")).length;
+        expect(agentJsonlStats).toBeLessThanOrEqual(22);
+      } finally { lstats.mockRestore(); }
+    } finally { status.stop(); }
   });
 });

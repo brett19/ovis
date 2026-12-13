@@ -1,11 +1,12 @@
 import { closeSync, type Dir, lstatSync, opendirSync } from "node:fs";
+import { lstat } from "node:fs/promises";
 import { join, sep } from "node:path";
 import { AGENT_ID, blocksIn, commandEnds, row, stamp, taskNotification, type Row } from "./claude-command-ends.ts";
 import { commandHistory, resetCommandHistory, sameHistory, vouchedEnds, type HistoryEvidence, type HistoryVersion } from "./claude-command-history.ts";
 import type { OmoTask } from "../../../../packages/protocol/protocol.ts";
 import type { SubagentDetail, TaskNotification } from "../common/subagent-detail.ts";
 import { hcNotes } from "../common/transcript-records.ts";
-import { FD_DIR, folderId, heldFolder, intact, openIn, openPlain, plain, READ_BUDGET, readAt, readBytes, readLines, remember, sessionFolder, stillThere, type Folder } from "./claude-subagent-files.ts";
+import { FD_DIR, folderId, heldFolder, intact, openIn, openPlain, plain, plainAsync, type PlainStat, READ_BUDGET, readAt, readBytes, readLines, remember, sessionFolder, stillThere, type Folder } from "./claude-subagent-files.ts";
 
 /**
  * Claude keeps, beside the session's
@@ -495,8 +496,8 @@ function scanStop(parent: Parent, entry: Row, block: Row, at: number | null): vo
 interface Meta { title: string | null; name: string | null; agent: string | null; toolUseId: string | null }
 const metas = new Map<string, { key: string; meta: Meta | null }>();
 
-function readMeta(path: string, where: string): Meta | null {
-  const stat = plain(where, MAX_META_BYTES);
+function readMeta(path: string, where: string, knownStat?: PlainStat | null): Meta | null {
+  const stat = knownStat !== undefined ? knownStat : plain(where, MAX_META_BYTES);
   if (stat === null) return null;
   const key = `${stat.id}:${stat.mtimeMs}:${stat.size}`;
   const known = metas.get(path);
@@ -532,8 +533,8 @@ interface Work {
 }
 const works = new Map<string, Work>();
 
-function scanWork(path: string, where: string, budget: { left: number }): Work | null {
-  const stat = plain(where);
+function scanWork(path: string, where: string, budget: { left: number }, knownStat?: PlainStat): Work | null {
+  const stat = knownStat ?? plain(where);
   if (stat === null) return null;
   let work = works.get(path);
   if (!work || work.id !== stat.id || work.offset > stat.size) {
@@ -642,10 +643,30 @@ function readTail(path: string, where: string, stat: { size: number; mtimeMs: nu
 
 const subagentsDir = (parentPath: string): string => join(parentPath.replace(/\.jsonl$/, ""), "subagents");
 
+const STAT_CONCURRENCY = 8;
+
+async function mapLimited<T, R>(items: readonly T[], limit: number, fn: (item: T, index: number) => Promise<R>): Promise<R[]> {
+  const out = new Array<R>(items.length);
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    for (let i = next++; i < items.length; i = next++) out[i] = await fn(items[i]!, i);
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return out;
+}
+
 function folderVersion(dir: string): { sig: string; latestMs: number } {
   try {
     const stat = lstatSync(dir);
     // a link leads to another session's folder, whose agents are none of this one's
+    if (!stat.isDirectory()) return { sig: "-", latestMs: 0 };
+    return { sig: `${stat.dev}:${stat.ino}:${stat.mtimeMs}:${stat.ctimeMs}`, latestMs: Math.max(stat.mtimeMs, stat.ctimeMs) };
+  } catch { return { sig: "-", latestMs: 0 }; }
+}
+
+async function folderVersionAsync(dir: string): Promise<{ sig: string; latestMs: number }> {
+  try {
+    const stat = await lstat(dir);
     if (!stat.isDirectory()) return { sig: "-", latestMs: 0 };
     return { sig: `${stat.dev}:${stat.ino}:${stat.mtimeMs}:${stat.ctimeMs}`, latestMs: Math.max(stat.mtimeMs, stat.ctimeMs) };
   } catch { return { sig: "-", latestMs: 0 }; }
@@ -686,17 +707,32 @@ function agentIds(parentPath: string, folder: Folder | null): string[] {
 const staleAgents = new Map<string, { at: number; ids: Set<string> }>();
 const staleFresh = (known: { at: number } | undefined, now: number): boolean => known !== undefined && now >= known.at && now - known.at < STALE_RECHECK_MS;
 
-export function subagentsSignature(parentPath: string, watch: readonly string[] = [], now = Date.now()): { sig: string; latestMs: number } {
-  const dir = subagentsDir(parentPath);
-  const folder = folderVersion(dir);
-  // A file may grow in the same coarse mtime tick, or be replaced with one of the same size.
-  const watched = [plain(parentPath), ...watch.map((id) => plain(join(dir, `agent-${id}.jsonl`)))];
+function formatSignature(folder: { sig: string; latestMs: number }, dir: string, watch: readonly string[], watched: readonly (PlainStat | null)[], now: number): { sig: string; latestMs: number } {
   const stale = staleAgents.get(dir);
   const old = stale === undefined ? "-" : stale.ids.size === 0 ? "0" : staleFresh(stale, now) ? `${stale.at}` : "due";
   return {
     sig: `${folder.sig}:${old}:${watch.join(",")}:${watched.map((stat, index) => stat ? `${stat.id}:${stat.size}:${stat.mtimeMs}:${index > 0 && now - stat.mtimeMs > RECENT_MS}` : "-").join(",")}`,
     latestMs: Math.max(folder.latestMs, ...watched.map((stat) => stat?.mtimeMs ?? 0)),
   };
+}
+
+export function subagentsSignature(parentPath: string, watch: readonly string[] = [], now = Date.now()): { sig: string; latestMs: number } {
+  const dir = subagentsDir(parentPath);
+  const folder = folderVersion(dir);
+  // A file may grow in the same coarse mtime tick, or be replaced with one of the same size.
+  const watched = [plain(parentPath), ...watch.map((id) => plain(join(dir, `agent-${id}.jsonl`)))];
+  return formatSignature(folder, dir, watch, watched, now);
+}
+
+/** Off-event-loop equivalent of `subagentsSignature` using bounded `fs.promises.lstat` concurrency (#5891). */
+export async function subagentsSignatureAsync(parentPath: string, watch: readonly string[] = [], now = Date.now()): Promise<{ sig: string; latestMs: number }> {
+  const dir = subagentsDir(parentPath);
+  const [folder, parentStat, agentStats] = await Promise.all([
+    folderVersionAsync(dir),
+    plainAsync(parentPath),
+    mapLimited(watch, STAT_CONCURRENCY, (id) => plainAsync(join(dir, `agent-${id}.jsonl`))),
+  ]);
+  return formatSignature(folder, dir, watch, [parentStat, ...agentStats], now);
 }
 
 /** The subagents named, by agent id, as their meta files say. An id that is not a plain word is none. */
@@ -735,25 +771,80 @@ const time = (value: string | null): number => value === null ? 0 : Date.parse(v
 
 const previous = new Map<string, Map<string, OmoTask>>();
 
-export function claudeSubagentState(parentPath: string, live: boolean, now = Date.now(), since: number | null = null, history?: HistoryEvidence | null): { tasks: OmoTask[]; historyNeeded: boolean; historyPending: boolean; settled: boolean; behind: boolean; watch: string[]; running: number; turnRunning: number; promptAt: number | null; resting: boolean } {
+export type ClaudeSubagentStateResult = { tasks: OmoTask[]; historyNeeded: boolean; historyPending: boolean; settled: boolean; behind: boolean; watch: string[]; activeWatch: string[]; running: number; turnRunning: number; promptAt: number | null; resting: boolean };
+
+interface PrefetchedSubagents {
+  folder: Folder | null;
+  files: { id: string; mtimeMs: number; stat: PlainStat }[];
+  metaStats: ReadonlyMap<string, PlainStat | null>;
+  stale: Set<string>;
+  staleAt: number;
+}
+
+export function claudeSubagentState(parentPath: string, live: boolean, now = Date.now(), since: number | null = null, history?: HistoryEvidence | null): ClaudeSubagentStateResult {
+  using held = heldFolder(parentPath);
+  return computeSubagentState(parentPath, live, now, since, history, held.folder, undefined);
+}
+
+/** Off-event-loop stat pass followed by bounded incremental reads for periodic polling (#5891). */
+export async function claudeSubagentStateAsync(parentPath: string, live: boolean, now = Date.now(), since: number | null = null, history?: HistoryEvidence | null): Promise<ClaudeSubagentStateResult> {
   const dir = subagentsDir(parentPath);
-  // every file is read inside the folder listed, held open for the whole read (where the kernel names a descriptor's
-  // file): a folder on the way swapped after the listing leads nowhere else. Elsewhere the look after the read stands for it
   using held = heldFolder(parentPath);
   const folder = held.folder;
   const inFolder = (name: string): string => folder === null ? join(dir, name) : folder.fd === null ? join(folder.path, name) : `${FD_DIR}/${folder.fd}/${name}`;
   const known = staleAgents.get(dir);
   const skip = staleFresh(known, now) ? known!.ids : null;
   const stale = new Set<string>();
-  const files = agentIds(parentPath, folder).flatMap((id) => {
-    if (skip?.has(id)) { stale.add(id); return []; }
-    const stat = plain(inFolder(`agent-${id}.jsonl`));
+  const allIds = agentIds(parentPath, folder);
+  const toStat: string[] = [];
+  for (const id of allIds) {
+    if (skip?.has(id)) stale.add(id);
+    else toStat.push(id);
+  }
+  const statted = await mapLimited(toStat, STAT_CONCURRENCY, (id) => plainAsync(inFolder(`agent-${id}.jsonl`)));
+  const recent: { id: string; mtimeMs: number; stat: PlainStat }[] = [];
+  for (let index = 0; index < toStat.length; index++) {
+    const id = toStat[index]!;
+    const stat = statted[index] ?? null;
     if (stat !== null && now - stat.mtimeMs > RECENT_MS) stale.add(id);
-    return stat !== null && now - stat.mtimeMs <= RECENT_MS ? [{ id, mtimeMs: stat.mtimeMs, stat }] : [];
-  }).sort((a, b) => Number(works.get(join(dir, `agent-${b.id}.jsonl`))?.hungry ?? false) - Number(works.get(join(dir, `agent-${a.id}.jsonl`))?.hungry ?? false) || b.mtimeMs - a.mtimeMs).slice(0, MAX_AGENTS);
-  remember(staleAgents, dir, { at: skip !== null ? known!.at : now, ids: stale }, 256);
+    else if (stat !== null) recent.push({ id, mtimeMs: stat.mtimeMs, stat });
+  }
+  const files = recent
+    .sort((a, b) => Number(works.get(join(dir, `agent-${b.id}.jsonl`))?.hungry ?? false) - Number(works.get(join(dir, `agent-${a.id}.jsonl`))?.hungry ?? false) || b.mtimeMs - a.mtimeMs)
+    .slice(0, MAX_AGENTS);
+  const metasStatted = await mapLimited(files, STAT_CONCURRENCY, ({ id }) => plainAsync(inFolder(`agent-${id}.meta.json`), MAX_META_BYTES));
+  const metaStats = new Map<string, PlainStat | null>();
+  for (let index = 0; index < files.length; index++) metaStats.set(files[index]!.id, metasStatted[index] ?? null);
+  return computeSubagentState(parentPath, live, now, since, history, folder, {
+    folder,
+    files,
+    metaStats,
+    stale,
+    staleAt: skip !== null ? known!.at : now,
+  });
+}
+
+function computeSubagentState(parentPath: string, live: boolean, now: number, since: number | null, history: HistoryEvidence | null | undefined, folder: Folder | null, prefetched: PrefetchedSubagents | undefined): ClaudeSubagentStateResult {
+  const dir = subagentsDir(parentPath);
+  const inFolder = (name: string): string => folder === null ? join(dir, name) : folder.fd === null ? join(folder.path, name) : `${FD_DIR}/${folder.fd}/${name}`;
+  let files: { id: string; mtimeMs: number; stat: PlainStat }[];
+  if (prefetched !== undefined) {
+    files = prefetched.files;
+    remember(staleAgents, dir, { at: prefetched.staleAt, ids: prefetched.stale }, 256);
+  } else {
+    const known = staleAgents.get(dir);
+    const skip = staleFresh(known, now) ? known!.ids : null;
+    const stale = new Set<string>();
+    files = agentIds(parentPath, folder).flatMap((id) => {
+      if (skip?.has(id)) { stale.add(id); return []; }
+      const stat = plain(inFolder(`agent-${id}.jsonl`));
+      if (stat !== null && now - stat.mtimeMs > RECENT_MS) stale.add(id);
+      return stat !== null && now - stat.mtimeMs <= RECENT_MS ? [{ id, mtimeMs: stat.mtimeMs, stat }] : [];
+    }).sort((a, b) => Number(works.get(join(dir, `agent-${b.id}.jsonl`))?.hungry ?? false) - Number(works.get(join(dir, `agent-${a.id}.jsonl`))?.hungry ?? false) || b.mtimeMs - a.mtimeMs).slice(0, MAX_AGENTS);
+    remember(staleAgents, dir, { at: skip !== null ? known!.at : now, ids: stale }, 256);
+  }
   const parent = scanParent(parentPath);
-  if (parent === null && files.length === 0) return { tasks: [], historyNeeded: false, historyPending: false, settled: true, behind: false, watch: [], running: 0, turnRunning: 0, promptAt: null, resting: false };
+  if (parent === null && files.length === 0) return { tasks: [], historyNeeded: false, historyPending: false, settled: true, behind: false, watch: [], activeWatch: [], running: 0, turnRunning: 0, promptAt: null, resting: false };
   const budget = { left: READ_BUDGET };
   let behind = false;
   const running: OmoTask[] = [];
@@ -765,8 +856,8 @@ export function claudeSubagentState(parentPath: string, live: boolean, now = Dat
   const halts = new Map<Commands, number>();
   let settled = parent !== null && !parent.behind;
   for (const { id, stat } of files) {
-    const meta = readMeta(join(dir, `agent-${id}.meta.json`), inFolder(`agent-${id}.meta.json`));
-    const work = scanWork(join(dir, `agent-${id}.jsonl`), inFolder(`agent-${id}.jsonl`), budget);
+    const meta = readMeta(join(dir, `agent-${id}.meta.json`), inFolder(`agent-${id}.meta.json`), prefetched ? prefetched.metaStats.get(id) ?? null : undefined);
+    const work = scanWork(join(dir, `agent-${id}.jsonl`), inFolder(`agent-${id}.jsonl`), budget, stat);
     if (work?.behind) behind = true;
     if (work !== null) sources.push(work.commands);
     if (meta === null || work === null) { settled = false; continue; }
@@ -823,7 +914,7 @@ export function claudeSubagentState(parentPath: string, live: boolean, now = Dat
     listings.delete(dir);
     staleAgents.delete(dir);
     for (const kept of [works, metas, tails]) for (const path of kept.keys()) if (path.startsWith(`${dir}${sep}`)) kept.delete(path);
-    return { tasks: [], historyNeeded: false, historyPending: false, settled: false, behind: false, watch: [], running: 0, turnRunning: 0, promptAt: null, resting: false };
+    return { tasks: [], historyNeeded: false, historyPending: false, settled: false, behind: false, watch: [], activeWatch: [], running: 0, turnRunning: 0, promptAt: null, resting: false };
   }
   const ends = new Map<string, CommandTold[]>();
   const tell = (id: string, end: CommandTold) => { const told = ends.get(id); if (told) told.push(end); else ends.set(id, [end]); };
@@ -864,7 +955,8 @@ export function claudeSubagentState(parentPath: string, live: boolean, now = Dat
   const last = (task: OmoTask): number => time(task.ended_at) || time(task.started_at);
   ended.sort((a, b) => last(b) - last(a));
   const resting = parent !== null && !parent.behind && parent.whole && parent.restAt !== null;
-  return { tasks: [...running, ...ended.slice(0, RECENT_LIMIT)], historyNeeded, historyPending, settled, behind: behind && budget.left < READ_BUDGET, watch: files.map(({ id }) => id), running: running.length, turnRunning, promptAt, resting };
+  const activeWatch = running.filter((task) => task.detail_kind === "claude-subagent").map((task) => task.id);
+  return { tasks: [...running, ...ended.slice(0, RECENT_LIMIT)], historyNeeded, historyPending, settled, behind: behind && budget.left < READ_BUDGET, watch: files.map(({ id }) => id), activeWatch, running: running.length, turnRunning, promptAt, resting };
 
   function keep(task: OmoTask, dispatched = time(task.started_at)): void {
     all.set(task.id, task);

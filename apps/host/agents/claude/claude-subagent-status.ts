@@ -1,6 +1,6 @@
 import type { HerdrPane } from "../../../../packages/protocol/protocol.ts";
 import { watchCommandHistory } from "./claude-command-history.ts";
-import { claudeSubagentState, lastStart, parents, scanParent, subagentsSignature, turnAt, type Parent, type Start } from "./claude-subagents.ts";
+import { claudeSubagentState, claudeSubagentStateAsync, type ClaudeSubagentStateResult, lastStart, parents, scanParent, subagentsSignature, subagentsSignatureAsync, turnAt, type Parent, type Start } from "./claude-subagents.ts";
 import { plain } from "./claude-subagent-files.ts";
 
 export interface ClaudeSubagentDeps {
@@ -18,11 +18,15 @@ interface Tracked {
   key: string; path: string | null; startedAt: number | null; pid: number | null;
   at: number; pidAt: number;
   live: boolean; running: number; turnRunning: number; promptAt: number | null; resting: boolean; holding?: boolean; looping?: boolean | undefined; sig: string | null;
+  fastSig: string | null;
+  allCheckedAt: number;
+  epoch: number;
   restedOnWork?: boolean | undefined;
   reset?: boolean;
   turns?: Turns | undefined;
   quiet?: { path: string; id: string; size: number };
   watch: string[];
+  activeWatch: string[];
 }
 
 let taskReadSequence = 0;
@@ -59,6 +63,13 @@ interface Claim { turn: number; barriers: Barrier[]; held: Barrier[] }
  */
 export const LOOP_HOLD_MS = 60_000;
 
+/**
+ * How often the background periodic timer rechecks already-ended subagent files when neither the
+ * parent transcript, the subagents folder, nor any running subagent changed (#5891). Active agents,
+ * the parent transcript, and the folder are still checked on every tick; synchronous `poll()` checks all.
+ */
+const ENDED_RECHECK_MS = 30_000;
+
 interface Loop { fire: number; since: number | null }
 
 const foundFiring = (written: number | null, now: number): number | null => written !== null && now - written < LOOP_HOLD_MS ? Math.min(written, now) : null;
@@ -74,6 +85,7 @@ export class ClaudeSubagentStatus {
   private timer: ReturnType<typeof setInterval> | null = null;
   private stopped = false;
   private refreshing: Promise<void> | null = null;
+  private polling: Promise<void> | null = null;
   private queued: HerdrPane[] | null = null;
   private readonly now: () => number;
   private readonly refreshMs: number;
@@ -86,7 +98,7 @@ export class ClaudeSubagentStatus {
   start(): void {
     this.stopped = false;
     if (this.timer !== null) return;
-    this.timer = setInterval(() => this.poll(), this.deps.pollMs ?? 2000);
+    this.timer = setInterval(() => { void this.pollAsync(); }, this.deps.pollMs ?? 2000);
     this.timer.unref?.();
   }
 
@@ -181,7 +193,9 @@ export class ClaudeSubagentStatus {
     if (turns && parent?.id === turns.id) match(turns, parent, signal, size!.size);
     else this.deferred.set(paneId, [...(this.deferred.get(paneId) ?? []).slice(-15), signal]);
     if (!tracked) return;
+    tracked.epoch += 1;
     tracked.sig = null;
+    tracked.fastSig = null;
     this.poll(paneId);
   }
 
@@ -192,7 +206,9 @@ export class ClaudeSubagentStatus {
     // UserPromptSubmit hook) while its title shows no work
     if (tracked.turns && tracked.turns.herdr.held.length > 0) {
       tracked.turns.herdr.held = [];
+      tracked.epoch += 1;
       tracked.sig = null;
+      tracked.fastSig = null;
     }
     if (!event) return;
     const stat = tracked.path !== null && tracked.live ? plain(tracked.path) : null;
@@ -234,7 +250,7 @@ export class ClaudeSubagentStatus {
         for (let next: HerdrPane[] | null = panes; next !== null && !this.stopped; next = this.queued) {
           this.queued = null;
           await Promise.all(next.map((pane) => this.ensure(pane)));
-          if (!this.stopped) this.poll();
+          if (!this.stopped) await this.pollAsync();
         }
       } finally { this.refreshing = null; }
     })();
@@ -274,7 +290,7 @@ export class ClaudeSubagentStatus {
       || (current.startedAt !== null && found.startedAt !== null && current.startedAt !== found.startedAt)));
     if (reset) this.deps.onReset?.(pane.pane_id);
     if (reset && found) this.deferred.set(pane.pane_id, [...this.deferred.get(pane.pane_id) ?? [], { source: "herdr", at: this.now() }]);
-    this.panes.set(pane.pane_id, { read: same && !reset ? current.read : ++taskReadSequence, key, path: found?.path ?? (same ? current.path : null), startedAt: found ? found.startedAt : same ? current.startedAt : null, pid: found ? found.pid ?? null : same ? current.pid : null, at: this.now(), pidAt: this.now(), live: true, running: current?.running ?? 0, turnRunning: current?.turnRunning ?? 0, promptAt: current?.promptAt ?? null, resting: current?.resting ?? false, looping: current?.looping, restedOnWork: sameLife && !reset ? current.restedOnWork : false, turns: reset ? undefined : current?.turns, sig: null, watch: same && !found ? current.watch : [], reset });
+    this.panes.set(pane.pane_id, { read: same && !reset ? current.read : ++taskReadSequence, key, path: found?.path ?? (same ? current.path : null), startedAt: found ? found.startedAt : same ? current.startedAt : null, pid: found ? found.pid ?? null : same ? current.pid : null, at: this.now(), pidAt: this.now(), live: true, running: current?.running ?? 0, turnRunning: current?.turnRunning ?? 0, promptAt: current?.promptAt ?? null, resting: current?.resting ?? false, looping: current?.looping, restedOnWork: sameLife && !reset ? current.restedOnWork : false, turns: reset ? undefined : current?.turns, sig: null, fastSig: null, allCheckedAt: -Infinity, epoch: (current?.epoch ?? 0) + 1, watch: same && !found ? current.watch : [], activeWatch: same && !found ? current.activeWatch : [], reset });
   }
 
   private observeSession(pane: HerdrPane): void {
@@ -299,9 +315,68 @@ export class ClaudeSubagentStatus {
       tracked.pid = null;
       tracked.at = -Infinity;
       tracked.watch = [];
+      tracked.activeWatch = [];
+      tracked.epoch += 1;
       tracked.sig = null;
+      tracked.fastSig = null;
+      tracked.allCheckedAt = -Infinity;
     }
     this.poll(pane.pane_id);
+  }
+
+  private applyScanned(paneId: string, tracked: Tracked, state: ClaudeSubagentStateResult): { running: number; turnRunning: number; promptAt: number | null; resting: boolean; waiting: boolean } {
+    let { running, turnRunning, promptAt, resting } = state;
+    const path = tracked.path!;
+    if (!state.historyNeeded) { this.historyWatches.get(path)?.(); this.historyWatches.delete(path); }
+    else if (!this.historyWatches.has(path)) {
+      const release = watchCommandHistory(path, () => {
+        this.historyWatches.get(path)?.();
+        this.historyWatches.delete(path);
+        for (const pane of this.panes.values()) if (pane.path === path) { pane.epoch += 1; pane.sig = null; pane.fastSig = null; }
+        void this.pollAsync();
+      });
+      if (release !== null) this.historyWatches.set(path, release);
+    }
+    const parent = parents.get(path);
+    let waiting = false;
+    if (parent === undefined) resting = false;
+    else {
+      const known = tracked.turns;
+      const turns = this.turnsOf(paneId, path, parent);
+      settle(turns, parent, this.now());
+      if (parent.loopAt === null) turns.loop.since = null;
+      else if (parent.loopAt !== turns.loop.fire) turns.loop = { fire: parent.loopAt, since: turns === known ? this.now() : foundFiring(parent.loopTime, this.now()) };
+      // a clock set back to before the hold began would let it outlive its time: it holds from this read at the
+      // latest. One set back by less is not told from a clock that was not: the hold stands for what that clock
+      // leaves of its time, so no longer than LOOP_HOLD_MS past this read either way
+      else if (turns.loop.since !== null && turns.loop.since > this.now()) turns.loop.since = this.now();
+      const latest = turnAt(parent);
+      if (resting && latest !== null) turns.retired = Math.max(turns.retired, latest);
+      waiting = turns.herdr.barriers.length + turns.chat.barriers.length > 0;
+      resting &&= !waiting;
+    }
+    tracked.watch = state.watch;
+    tracked.activeWatch = state.activeWatch;
+    return { running, turnRunning, promptAt, resting, waiting };
+  }
+
+  private publishTracked(paneId: string, tracked: Tracked, running: number, turnRunning: number, promptAt: number | null, resting: boolean): void {
+    const holding = this.holdsQueue(paneId);
+    const looping = this.loopHolds(paneId);
+    // a hold this poll finds over is over for good, by its rest or by its time. Left standing in the pane's turns,
+    // one whose time ran out would hold again once this PC's clock is set back, told to no one; and where the
+    // pane's files stay as they were (the read skipped above), no poll would say when that time was up again
+    if (!looping && tracked.turns) tracked.turns.loop.since = null;
+    if (!tracked.reset && running === tracked.running && turnRunning === tracked.turnRunning && promptAt === tracked.promptAt && resting === tracked.resting && holding === (tracked.holding ?? false) && looping === (tracked.looping ?? false)) return;
+    tracked.holding = holding;
+    tracked.looping = looping;
+    tracked.restedOnWork = resting && (running > 0 || (!tracked.reset && (tracked.running > 0 || (tracked.resting && tracked.restedOnWork === true))));
+    tracked.reset = false;
+    tracked.running = running;
+    tracked.turnRunning = turnRunning;
+    tracked.promptAt = promptAt;
+    tracked.resting = resting;
+    this.deps.onChange(paneId, running, turnRunning, promptAt, resting);
   }
 
   poll(only?: string): void {
@@ -316,60 +391,115 @@ export class ClaudeSubagentStatus {
         const scanAt = this.now();
         const before = subagentsSignature(tracked.path, tracked.watch, scanAt);
         if (`${before.sig}:${tracked.startedAt}` === tracked.sig) continue;
+        tracked.epoch += 1;
         const state = claudeSubagentState(tracked.path, true, this.now(), tracked.startedAt);
-        ({ running, turnRunning, promptAt, resting } = state);
-        if (!state.historyNeeded) { this.historyWatches.get(tracked.path)?.(); this.historyWatches.delete(tracked.path); }
-        else if (!this.historyWatches.has(tracked.path)) {
-          const path = tracked.path;
-          const release = watchCommandHistory(path, () => {
-            this.historyWatches.get(path)?.();
-            this.historyWatches.delete(path);
-            for (const pane of this.panes.values()) if (pane.path === path) pane.sig = null;
-            this.poll();
-          });
-          if (release !== null) this.historyWatches.set(path, release);
-        }
-        const parent = parents.get(tracked.path);
         let waiting = false;
-        if (parent === undefined) resting = false;
-        else {
-          const known = tracked.turns;
-          const turns = this.turnsOf(paneId, tracked.path, parent);
-          settle(turns, parent, this.now());
-          if (parent.loopAt === null) turns.loop.since = null;
-          else if (parent.loopAt !== turns.loop.fire) turns.loop = { fire: parent.loopAt, since: turns === known ? this.now() : foundFiring(parent.loopTime, this.now()) };
-          // a clock set back to before the hold began would let it outlive its time: it holds from this read at the
-          // latest. One set back by less is not told from a clock that was not: the hold stands for what that clock
-          // leaves of its time, so no longer than LOOP_HOLD_MS past this read either way
-          else if (turns.loop.since !== null && turns.loop.since > this.now()) turns.loop.since = this.now();
-          const latest = turnAt(parent);
-          if (resting && latest !== null) turns.retired = Math.max(turns.retired, latest);
-          waiting = turns.herdr.barriers.length + turns.chat.barriers.length > 0;
-          resting &&= !waiting;
-        }
-        tracked.watch = state.watch;
-        const after = subagentsSignature(tracked.path, tracked.watch, this.now());
+        ({ running, turnRunning, promptAt, resting, waiting } = this.applyScanned(paneId, tracked, state));
         // Certify only the versions and dependency set read, never a concurrent append's newer signature.
-        // Coarse file clocks require every input to have been quiet before the scan began.
-        tracked.sig = !waiting && !this.loopHolds(paneId) && state.settled && before.sig === after.sig && scanAt - before.latestMs >= 1000
-          ? `${after.sig}:${tracked.startedAt}` : null;
+        // Coarse file clocks require every input to have been quiet before the scan began; skip the second
+        // stat sweep when certification cannot succeed anyway (#5891).
+        if (!waiting && !this.loopHolds(paneId) && state.settled && scanAt - before.latestMs >= 1000) {
+          const after = subagentsSignature(tracked.path, tracked.watch, this.now());
+          if (before.sig === after.sig) {
+            tracked.sig = `${after.sig}:${tracked.startedAt}`;
+            tracked.allCheckedAt = scanAt;
+            tracked.fastSig = tracked.activeWatch.length === tracked.watch.length ? tracked.sig : null;
+          } else {
+            tracked.sig = null;
+            tracked.fastSig = null;
+          }
+        } else {
+          tracked.sig = null;
+          tracked.fastSig = null;
+        }
       }
-      const holding = this.holdsQueue(paneId);
-      const looping = this.loopHolds(paneId);
-      // a hold this poll finds over is over for good, by its rest or by its time. Left standing in the pane's turns,
-      // one whose time ran out would hold again once this PC's clock is set back, told to no one; and where the
-      // pane's files stay as they were (the read skipped above), no poll would say when that time was up again
-      if (!looping && tracked.turns) tracked.turns.loop.since = null;
-      if (!tracked.reset && running === tracked.running && turnRunning === tracked.turnRunning && promptAt === tracked.promptAt && resting === tracked.resting && holding === (tracked.holding ?? false) && looping === (tracked.looping ?? false)) continue;
-      tracked.holding = holding;
-      tracked.looping = looping;
-      tracked.restedOnWork = resting && (running > 0 || (!tracked.reset && (tracked.running > 0 || (tracked.resting && tracked.restedOnWork === true))));
-      tracked.reset = false;
-      tracked.running = running;
-      tracked.turnRunning = turnRunning;
-      tracked.promptAt = promptAt;
-      tracked.resting = resting;
-      this.deps.onChange(paneId, running, turnRunning, promptAt, resting);
+      this.publishTracked(paneId, tracked, running, turnRunning, promptAt, resting);
+    }
+  }
+
+  /**
+   * Off-event-loop periodic poll (#5891): runs signature and state `lstat` calls asynchronously
+   * with bounded concurrency, and checks only the folder, parent transcript, and running subagents
+   * between ENDED_RECHECK_MS sweeps so slow filesystem metadata never blocks HTTP/WebSocket handlers.
+   */
+  pollAsync(only?: string): Promise<void> {
+    if (this.stopped) return Promise.resolve();
+    if (only === undefined) {
+      if (this.polling !== null) return this.polling;
+      const run = this.pollAsyncBody(undefined).finally(() => { if (this.polling === run) this.polling = null; });
+      this.polling = run;
+      return run;
+    }
+    return this.pollAsyncBody(only);
+  }
+
+  private async pollAsyncBody(only?: string): Promise<void> {
+    const sigCache = new Map<string, Promise<{ sig: string; latestMs: number }>>();
+    const cachedSig = (path: string, watch: readonly string[], at: number) => {
+      const key = `${path}\0${watch.join(",")}`;
+      let pending = sigCache.get(key);
+      if (pending === undefined) {
+        pending = subagentsSignatureAsync(path, watch, at);
+        sigCache.set(key, pending);
+      }
+      return pending;
+    };
+    for (const [paneId, tracked] of [...this.panes]) {
+      if (this.stopped) return;
+      if (only !== undefined && paneId !== only) continue;
+      if (this.panes.get(paneId) !== tracked) continue;
+      let running = 0;
+      let turnRunning = 0;
+      let promptAt: number | null = null;
+      let resting = false;
+      if (tracked.path !== null && tracked.live) {
+        const path = tracked.path;
+        const epoch = tracked.epoch;
+        const scanAt = this.now();
+        if (only === undefined && tracked.fastSig !== null && scanAt >= tracked.allCheckedAt && scanAt - tracked.allCheckedAt < ENDED_RECHECK_MS) {
+          const fast = await cachedSig(path, tracked.activeWatch, scanAt);
+          if (this.stopped || this.panes.get(paneId) !== tracked || tracked.epoch !== epoch) continue;
+          if (`${fast.sig}:${tracked.startedAt}` === tracked.fastSig) continue;
+        }
+        const before = await cachedSig(path, tracked.watch, scanAt);
+        if (this.stopped || this.panes.get(paneId) !== tracked || tracked.epoch !== epoch) continue;
+        if (`${before.sig}:${tracked.startedAt}` === tracked.sig) {
+          tracked.allCheckedAt = scanAt;
+          if (tracked.fastSig === null) {
+            if (tracked.activeWatch.length === tracked.watch.length) tracked.fastSig = tracked.sig;
+            else {
+              const fastNow = await cachedSig(path, tracked.activeWatch, scanAt);
+              if (!this.stopped && this.panes.get(paneId) === tracked && tracked.epoch === epoch) tracked.fastSig = `${fastNow.sig}:${tracked.startedAt}`;
+            }
+          }
+          continue;
+        }
+        const state = await claudeSubagentStateAsync(path, true, this.now(), tracked.startedAt);
+        if (this.stopped || this.panes.get(paneId) !== tracked || tracked.epoch !== epoch) continue;
+        let waiting = false;
+        ({ running, turnRunning, promptAt, resting, waiting } = this.applyScanned(paneId, tracked, state));
+        if (!waiting && !this.loopHolds(paneId) && state.settled && scanAt - before.latestMs >= 1000) {
+          const after = await subagentsSignatureAsync(path, tracked.watch, this.now());
+          if (this.stopped || this.panes.get(paneId) !== tracked || tracked.epoch !== epoch) continue;
+          if (before.sig === after.sig) {
+            tracked.sig = `${after.sig}:${tracked.startedAt}`;
+            tracked.allCheckedAt = scanAt;
+            if (tracked.activeWatch.length === tracked.watch.length) tracked.fastSig = tracked.sig;
+            else {
+              const fastAfter = await subagentsSignatureAsync(path, tracked.activeWatch, this.now());
+              if (this.stopped || this.panes.get(paneId) !== tracked || tracked.epoch !== epoch) continue;
+              tracked.fastSig = `${fastAfter.sig}:${tracked.startedAt}`;
+            }
+          } else {
+            tracked.sig = null;
+            tracked.fastSig = null;
+          }
+        } else {
+          tracked.sig = null;
+          tracked.fastSig = null;
+        }
+      }
+      this.publishTracked(paneId, tracked, running, turnRunning, promptAt, resting);
     }
   }
 

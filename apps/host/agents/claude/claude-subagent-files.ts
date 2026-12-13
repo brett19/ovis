@@ -1,4 +1,5 @@
-import { closeSync, constants, fstatSync, lstatSync, openSync, readlinkSync, readSync, realpathSync } from "node:fs";
+import { type BigIntStats, closeSync, constants, fstatSync, lstatSync, openSync, readlinkSync, readSync, realpathSync } from "node:fs";
+import { lstat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type { DetailRefusal } from "../common/subagent-detail.ts";
 
@@ -52,19 +53,31 @@ export function readLines(path: string, from: number, file: { size: number; exac
   } catch { return { offset: from, skipping, more: true, failed: true }; } finally { closeSync(fd); }
 }
 
+export type PlainStat = { size: number; mtimeMs: number; id: string; exact: string };
+
+function toPlainStat(stat: BigIntStats, max: number): PlainStat | null {
+  const size = Number(stat.size);
+  if (!stat.isFile() || size > max) return null;
+  // as a number Stats gives it: seconds in milliseconds, then the nanoseconds
+  const mtimeMs = Number(stat.mtimeNs / 1_000_000_000n) * 1000 + Number(stat.mtimeNs % 1_000_000_000n) / 1e6;
+  return { size, mtimeMs, id: `${Number(stat.dev)}:${Number(stat.ino)}`, exact: identity(stat) };
+}
+
 /**
  * A plain file at `path` as one look sees it: `id`, `size` and `mtimeMs` in the number form the versions share
  * (historyVersion), and `exact`, its identity as BigInt, which a read's open must find (openPlain): two NTFS file IDs
  * can round to one number.
  */
-export function plain(path: string, max = Infinity): { size: number; mtimeMs: number; id: string; exact: string } | null {
+export function plain(path: string, max = Infinity): PlainStat | null {
   try {
-    const stat = lstatSync(path, { bigint: true });
-    const size = Number(stat.size);
-    if (!stat.isFile() || size > max) return null;
-    // as a number Stats gives it: seconds in milliseconds, then the nanoseconds
-    const mtimeMs = Number(stat.mtimeNs / 1_000_000_000n) * 1000 + Number(stat.mtimeNs % 1_000_000_000n) / 1e6;
-    return { size, mtimeMs, id: `${Number(stat.dev)}:${Number(stat.ino)}`, exact: identity(stat) };
+    return toPlainStat(lstatSync(path, { bigint: true }), max);
+  } catch { return null; }
+}
+
+/** Off-event-loop equivalent of `plain`, using `fs.promises.lstat` so slow metadata calls do not stall the server (#5891). */
+export async function plainAsync(path: string, max = Infinity): Promise<PlainStat | null> {
+  try {
+    return toPlainStat(await lstat(path, { bigint: true }), max);
   } catch { return null; }
 }
 
