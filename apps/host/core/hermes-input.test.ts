@@ -128,6 +128,7 @@ it.each([null, 0])("refuses colors from a different screen height at scroll offs
   const colors = working("☤", italic, "⠴");
   const plain = stripVTControlCharacters(colors);
   await expect(read(plain, `older output\n${colors}`, plain, offset)).rejects.toMatchObject({ code: "input_draft" });
+  await expect(read(plain, `${colors}\n \n `, plain, offset)).rejects.toMatchObject({ code: "input_draft" });
 });
 
 it("does not take a background color for an italic working hint", async () => {

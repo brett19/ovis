@@ -43,7 +43,8 @@ function hermesInputRow(screen: string) {
     }
   }
   // 0.21.5 can show a lone idle hint while attaching, with different amounts of history above it.
-  const frame = status < 0 ? "" : [prompt, modern, wide, width].join();
+  const height = rows.length - (screen.endsWith("\n") ? 1 : 0);
+  const frame = status < 0 ? "" : [height, prompt, modern, wide, width].join();
   return { row: rows[prompt]!, plain, after, working, frame };
 }
 
