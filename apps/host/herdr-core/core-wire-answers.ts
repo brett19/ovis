@@ -350,6 +350,25 @@ export function createAnswers(hc: HcConnection, firstTurn: FirstTurn, forgetTurn
       .map((entry) => entry.argv.slice(0, 2).flatMap((word) => word.toLowerCase().split(/[\\/]/)));
   };
 
+  /** A remote Linux hc can omit the foreground for Codex 0.176+. Ask that machine for this shell's session, without command arguments. */
+  const remoteCodexStarted = async (shell: number): Promise<boolean> => {
+    if (!Number.isSafeInteger(shell) || shell <= 1) return false;
+    const ran = await hc.call("machine.exec", {
+      argv: ["/usr/bin/ps", "--sid", String(shell), "-o", "pid=,ppid=,pgid=,sid=,tpgid=,tty=,comm="], timeout: 1,
+    }).catch(() => null);
+    if (!ran || ran.code !== 0 || ran.timed_out || ran.truncated) return false;
+    const rows = Buffer.from(ran.stdout, "base64").toString("utf8").trim().split("\n").map((line) => {
+      const [pid, parent, group, session, front, tty, ...command] = line.trim().split(/\s+/);
+      return { pid: Number(pid), parent: Number(parent), group: Number(group), session: Number(session), front: Number(front), tty, name: command.join(" ") };
+    });
+    const owner = rows.find((row) => row.pid === shell && row.session === shell);
+    if (!owner?.tty || owner.tty === "?" || !Number.isSafeInteger(owner.front) || owner.front <= 1 || owner.front === shell) return false;
+    const job = rows.filter((row) => row.session === shell && row.tty === owner.tty && row.group === owner.front && row.front === owner.front);
+    const leader = job.find((row) => row.pid === owner.front);
+    const codex = (name: string) => /^codex(?:-(?:x86_64|aarch64)-[a-z0-9_-]+)?$/u.test(name);
+    return !!leader && (codex(leader.name) || (leader.name === "node" && job.some((row) => row.parent === leader.pid && codex(row.name))));
+  };
+
   /** The repository a workspace works in: the checkout its facts name, or its first pane's folder. */
   const inRepository = async (workspaceId: string): Promise<{ shown: SessionSnapshot; repository: Repository }> => {
     // a checkout opens as a workspace Ovis places: refused where the Herdr app arranges the core, as ping says
@@ -554,6 +573,10 @@ export function createAnswers(hc: HcConnection, firstTurn: FirstTurn, forgetTurn
       for (;;) {
         // a table that could not be read answers neither way
         const record = withJob(await terminal(paneId));
+        if (options.otherMachine && kind === "codex" && !record.foreground && record.pid != null
+          && (!record.status?.app || record.status.app === "codex") && await remoteCodexStarted(record.pid)) {
+          return { type: "agent_started", pane_id: paneId };
+        }
         const programs = await running(record, Math.max(500, deadline - Date.now()));
         if (programs?.length) {
           const installedHermes = kind === "hermes" && platform !== "win32" && isHermesInstalledLauncher(record.foreground?.argv ?? []);
