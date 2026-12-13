@@ -210,7 +210,7 @@ export function createPendingFrames({ options, clients, attachments, serialize, 
             const acceptWaitingCard = capabilities().agents === "reported" || message.delivery === "hold" || cardWaiting(message.pane_id);
             const context = await pendingContext(client, message.pane_id, lease!, undefined, false, false, acceptWaitingCard);
             const requireTarget = () => {
-              if (message.pending_target !== undefined && (context.identity.codexSelection === undefined
+              if (message.pending_target !== undefined && (context.identity.codexSelection == null
                 || sessionBinding(context.pane, options.currentLifetime?.()) !== message.pending_target || !codexSelectionCurrent(context.pane))) {
                 throw new HerdrError(TARGET_CHANGED.code, TARGET_CHANGED.message);
               }
@@ -308,7 +308,7 @@ export function createPendingFrames({ options, clients, attachments, serialize, 
           if (message.resend_id !== undefined) {
             const stored = pending.resendTarget(message.resend_id);
             if ((stored !== undefined && stored !== message.pending_target)
-              || (message.pending_target !== undefined && (!current || current.identity.codexSelection === undefined
+              || (message.pending_target !== undefined && (!current || current.identity.codexSelection == null
                 || sessionBinding(current.pane, options.currentLifetime?.()) !== message.pending_target || !codexSelectionCurrent(current.pane)))) {
               throw new HerdrError(TARGET_CHANGED.code, TARGET_CHANGED.message);
             }

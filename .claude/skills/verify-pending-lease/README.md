@@ -76,9 +76,10 @@ differently, say so to the maintainer first.
   attachment, connection and authority changes can interleave there. The result and the **current**
   lease must both allow the write. A timeout or close during the await ends the attempt; a late
   completion cannot write (`settled`). An overlapping drain cannot start a second check (`writing`).
-- **Socket boundary.** Pending sends currently supply the synchronous guard only. The model also
-  permits optional confirmation before any paste, Enter or follow-up key, as supported by those
-  same wrappers. A complete newline-terminated frame is one modeled write; a partial frame cannot
+- **Socket boundary.** Pending Codex sends confirm the original thread before a paste, Enter or
+  follow-up key. Each write also checks the current selection and lease synchronously.
+  The model checks the ordering of confirmation and the guard. The host tests check thread identity.
+  A complete newline-terminated frame is one modeled write. A partial frame cannot
   be acted on. Every drain repeats the same checks. A cut-short frame may leave delivery uncertain.
   The model does not simulate byte offsets or the agent's editor. The backpressure and zero-byte
   refusal cases run on real fixture sockets in `apps/host/herdr/rpc-write.test.ts`.

@@ -410,6 +410,15 @@ export class Connection {
     return ids.every(id => id === threadId || (typeof id === "string" && this.subagents.has(id)));
   }
 
+  async confirmsSelection(token: string): Promise<boolean> {
+    const selected = this.selection();
+    if (!selected || selected.selection !== token) return false;
+    const loaded = await this.within("thread/loaded/list", {});
+    const result = loaded !== "unknown" && isObject(loaded["result"]) ? loaded["result"] : null;
+    return result?.["nextCursor"] === null && Array.isArray(result["data"])
+      && this.loadedForViewer(result["data"], selected.threadId) && this.selection() === selected;
+  }
+
   private turnEnd(id: string | null): Promise<boolean> {
     const waiting = this.turnEnds.find((wait) => wait.id === id);
     if (waiting) return waiting.over;

@@ -20,8 +20,8 @@ export class InputController {
     return paneSendKeys(paneId, keys, undefined, options.guard, options.confirm, options.automatic, this.ledger.handOff(paneId, writer));
   }
 
-  promptAgent(writer: Writer, paneId: string, text: string, guard?: () => boolean): Promise<void> {
-    return agentPrompt(paneId, text, undefined, guard, this.ledger.handOff(paneId, writer));
+  promptAgent(writer: Writer, paneId: string, text: string, guard?: () => boolean, confirm?: () => Promise<boolean>): Promise<void> {
+    return agentPrompt(paneId, text, undefined, guard, this.ledger.handOff(paneId, writer), ...(confirm ? [confirm] : []));
   }
 
   /** herdr's agent.start, whose launch line is typed into the pane's shell (on herdr-core by the adapter's own typing). */

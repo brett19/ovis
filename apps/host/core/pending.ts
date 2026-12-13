@@ -701,7 +701,7 @@ export function createPendingDelivery({ options, clients, attachments, sight, se
     }
     if (identity) {
       identity.session ??= current.session;
-      identity.codexSelection ??= current.codexSelection;
+      if (identity.codexSelection === undefined) identity.codexSelection = current.codexSelection;
       identity.processPid ??= current.processPid;
       identity.processBirth ??= current.processBirth;
       identity.omoSession ??= current.omoSession;
@@ -1034,7 +1034,7 @@ export function createPendingDelivery({ options, clients, attachments, sight, se
   function learn(item: PendingItem, identity: PendingIdentity, shellPid: number | null, processes: ProcessInfo | undefined, held: { pid: number } | null = null): void {
     if (identity.terminalId !== item.identity.terminalId || identity.agent !== item.identity.agent || !samePendingIdentity(item.identity, identity)) return;
     item.identity.session ??= identity.session;
-    item.identity.codexSelection ??= identity.codexSelection;
+    if (item.identity.codexSelection === undefined) item.identity.codexSelection = identity.codexSelection;
     if (identity.processPid !== shellPid) {
       const foreground = (processes?.foreground_processes ?? []).filter((entry) => entry.pid !== shellPid);
       const entry = foreground.find((candidate) => candidate.pid === identity.processPid);

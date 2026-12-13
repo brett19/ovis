@@ -1,16 +1,48 @@
-import { OVIS_CODEX_SOURCE, samePaneSession } from "../../../../packages/protocol/live-session.ts";
+import { agentSessionKey, OVIS_CODEX_SOURCE, samePaneSession } from "../../../../packages/protocol/live-session.ts";
 import type { HerdrPane } from "../../../../packages/protocol/protocol.ts";
 import { isPlainCodexText } from "../../../../packages/protocol/submit.ts";
-import { servedPlan, servedSelection, servedStatus, servedTurn, servesCommands } from "../../approvals/codex.ts";
+import { servedConnection, servedPlan, servedSelection, servedStatus, servedTurn, servesCommands } from "../../approvals/codex.ts";
 import { HerdrError, paneGet } from "../../herdr/client.ts";
 import { closeMention, type CommandDataRoute, type DataSent, type TextSent } from "../common/command-driver.ts";
 
 /** The app server can observe a switch away and back while a request awaits its last lookup. */
 export function codexSelectionCurrent(pane: Pick<HerdrPane, "agent_session" | "pane_id">): boolean {
   const session = pane.agent_session;
-  if (session?.source !== OVIS_CODEX_SOURCE) return true;
+  if (session?.agent !== "codex") return true;
+  if (session.source === OVIS_CODEX_SOURCE) {
+    const current = servedSelection(pane.pane_id);
+    return current !== null && current.threadId === session.value && current.selection === session.selection;
+  }
+  // An ordinary Herdr pane has no Ovis peer. Its prompt and command reads still use Herdr's own report.
+  if (!servesCommands(pane.pane_id)) return true;
   const current = servedSelection(pane.pane_id);
-  return current !== null && current.threadId === session.value && current.selection === session.selection;
+  return current !== null && !!session.value && !codexDisagrees(pane, current.threadId);
+}
+
+/** Undefined is unbound. Null is a bound launch whose selection cannot be proven. */
+export function codexMessageSelection(pane: HerdrPane): string | null | undefined {
+  const session = pane.agent_session;
+  if (session?.source === OVIS_CODEX_SOURCE) return session.selection ?? null;
+  if (session?.agent === "codex" && !session.value) return null;
+  const selected = servedSelection(pane.pane_id);
+  if (!selected) return session?.agent === "codex" || servesCommands(pane.pane_id) ? null : undefined;
+  return codexDisagrees(pane, selected.threadId) ? null : selected.selection;
+}
+
+/** The captured choice must still own the pane and be the thread Codex can address. */
+export async function confirmCodexMessage(paneId: string, identity: {
+  codexSelection?: string | null | undefined; terminalId: string; session: string | null;
+}): Promise<boolean> {
+  const token = identity.codexSelection;
+  if (token === undefined) return servedSelection(paneId) === null && !servesCommands(paneId);
+  if (!token) return false;
+  const live = await paneGet(paneId).catch(() => null);
+  const connection = servedConnection(paneId);
+  const current = connection?.selection();
+  return !!live && live.agent === "codex" && live.terminal_id === identity.terminalId
+    && (identity.session === null || agentSessionKey(live.agent_session) === identity.session)
+    && !!connection && current?.selection === token && !codexDisagrees(live, current.threadId)
+    && await connection.confirmsSelection(token);
 }
 
 const targetChanged = () => new HerdrError("pending_target_changed", "The pane changed. Check the agent session before sending.");
@@ -18,7 +50,8 @@ const targetChanged = () => new HerdrError("pending_target_changed", "The pane c
 async function shownThread(pane: HerdrPane, forUse?: "message"): Promise<string | null> {
   const threadId = servedStatus(pane.pane_id, forUse)?.threadId;
   if (threadId === undefined || codexDisagrees(pane, threadId)) {
-    if (forUse === "message" && !codexSelectionCurrent(pane)) throw targetChanged();
+    if (forUse === "message" && (!codexSelectionCurrent(pane)
+      || (pane.agent_session?.agent === "codex" && !threadId && !servedSelection(pane.pane_id)))) throw targetChanged();
     return null;
   }
   const now = await paneGet(pane.pane_id);

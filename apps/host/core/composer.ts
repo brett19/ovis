@@ -1,4 +1,4 @@
-import { agentSessionKey, OVIS_CODEX_SOURCE, sessionBinding } from "../../../packages/protocol/live-session.ts";
+import { agentSessionKey, sessionBinding } from "../../../packages/protocol/live-session.ts";
 import { withoutTrailingBreaks } from "../../../packages/protocol/launch-rules.ts";
 import { stripVTControlCharacters } from "node:util";
 import type { HerdrPane } from "../../../packages/protocol/protocol.ts";
@@ -8,8 +8,9 @@ import { HerdrError, paneGet, paneProcessInfo, paneRead, paneScrollInfo, type Pr
 import { ovisWriter, type Writer, admitted, inputController } from "../terminal/input-ledger.ts";
 import { mirrorInput } from "../terminal/mirror-input.ts";
 import { closeMention } from "../agents/common/command-driver.ts";
+import { servedSelection } from "../approvals/codex.ts";
 import { agentDriver } from "../agents/agent-driver.ts";
-import { codexSelectionCurrent } from "../agents/codex/codex-send.ts";
+import { codexMessageSelection, codexSelectionCurrent, confirmCodexMessage } from "../agents/codex/codex-send.ts";
 import { resolveAgent, typingRoots } from "../agents/common/pane-context.ts";
 import { paneAgentOf } from "../panes/pane-agent.ts";
 import { claudeProcesses } from "../panes/transcript-claude.ts";
@@ -177,11 +178,14 @@ async function paneRootsAs(pane: HerdrPane | undefined, kind: string): Promise<A
   return resolveAgent(pane, typingRoots(roots)).agent === kind ? roots : null;
 }
 
-export const pendingIdentity = (pane: HerdrPane): PendingIdentity => ({
-  agent: resolveAgent(pane).agent, terminalId: pane.terminal_id,
-  session: agentSessionKey(pane.agent_session),
-  codexSelection: pane.agent_session?.source === OVIS_CODEX_SOURCE ? pane.agent_session.selection : undefined,
-});
+export function pendingIdentity(pane: HerdrPane): PendingIdentity {
+  const agent = resolveAgent(pane).agent;
+  return {
+    agent, terminalId: pane.terminal_id,
+    session: agentSessionKey(pane.agent_session),
+    codexSelection: agent === "codex" ? codexMessageSelection(pane) : undefined,
+  };
+}
 
 export const pendingText = (text: string): string => {
   const written = withoutTrailingBreaks(text);
@@ -532,7 +536,18 @@ export function createSubmitText({ currentLifetime, options, lastTyped, attachme
     // agent.prompt asks the sender once more right before herdr is written to: it can be revoked, or switch
     // to watching, while the connection opens. Its refusal sends nothing, and nothing is typed instead.
     let refused: unknown;
+    let codexTarget: PendingIdentity | undefined;
+    const changedTarget = () => new HerdrError("pending_target_changed", "The pane changed. Check the agent session before sending.");
+    const confirmTarget = async (): Promise<boolean> => {
+      if (!codexTarget || await confirmCodexMessage(paneId, codexTarget)) return true;
+      refused = changedTarget();
+      return false;
+    };
     const mayType = (): boolean => {
+      if (codexTarget && servedSelection(paneId)?.selection !== codexTarget.codexSelection) {
+        refused = changedTarget();
+        return false;
+      }
       try { authorize(); writeStarted = true; return true; } catch (error) { refused = error; return false; }
     };
     const refusal = (error: unknown): never => { throw refused ?? error; };
@@ -826,6 +841,7 @@ export function createSubmitText({ currentLifetime, options, lastTyped, attachme
           if (expectedTarget !== undefined) requireTarget(await paneGet(paneId));
           if (expectedTarget !== undefined && !nativeText.sessionBound) throw unsupported();
           const selected = pane;
+          if (identity?.codexSelection !== undefined && expectedTarget === undefined) codexTarget = identity;
           const viaData = await nativeText.send(pane, text, () => {
             try { inTime(); requireTarget(selected); } catch (error) { refused = error; return false; }
             return mayType() && inputController.liveRequest(paneId, writer);
@@ -870,7 +886,7 @@ export function createSubmitText({ currentLifetime, options, lastTyped, attachme
             throw unsupported();
           }
           const sentAt = Date.now();
-          const delivery = inputController.promptAgent(writer, paneId, closeMention(sent), mayType).catch(firstWriteFailure);
+          const delivery = inputController.promptAgent(writer, paneId, closeMention(sent), mayType, codexTarget ? confirmTarget : undefined).catch(firstWriteFailure);
           bindCommandProcess(paneId, command, seen, pane);
           await delivery;
           // herdr's prompt already sent the Enter that queues a working Grok's follow-up. A failure
@@ -909,7 +925,7 @@ export function createSubmitText({ currentLifetime, options, lastTyped, attachme
       const shaped = await mirrorInput(closeMention(payload), async () => await terminalAttach() ? null : await paneAgentOf(paneId));
       const beforePaste = pickerAgent !== undefined && pickerAgent !== "codex" ? await freeAgentPicker(paneId, pickerAgent) : undefined;
       inTime();
-      await inputController.sendText(writer, paneId, shaped, { guard: mayType }).catch(firstWriteFailure);
+      await inputController.sendText(writer, paneId, shaped, { guard: mayType, confirm: codexTarget ? confirmTarget : undefined }).catch(firstWriteFailure);
       // fixed wait: a TUI busy with the paste takes an Enter in the same chunk for a newline (SUBMIT_DELAY_MS)
       await Bun.sleep(options.submitDelayMs ?? SUBMIT_DELAY_MS);
       if (pickerAgent !== undefined) {
@@ -929,7 +945,7 @@ export function createSubmitText({ currentLifetime, options, lastTyped, attachme
       }
       authorize();
       const sentAt = Date.now();
-      await inputController.sendKeys(writer, paneId, ["Enter"], { guard: mayType }).catch(refusal);
+      await inputController.sendKeys(writer, paneId, ["Enter"], { guard: mayType, confirm: codexTarget ? confirmTarget : undefined }).catch(refusal);
       if (!fromTerminal) await confirmGrokQueue(closeMention(sentText));
       noteSubmitted(paneId, sentText, recorded(command), sentAt);
     } catch (error) {
