@@ -11,9 +11,9 @@ function hermesInputRow(screen: string) {
   const rows = screen.split(/\r?\n/);
   const lines = rows.map(plainRow);
   const bottom = findLastIndex(lines, (line) => line.trim() !== "");
-  const top = findLastIndex(lines, (line, index) => index < bottom && SOLID_RULE_RE.test(line.trimEnd()));
-  const prompt = top + 1;
-  if (top >= 0 && BUSY_PROMPT.test(lines[prompt]!)) {
+  const prompt = lines.findIndex((line, index) => index > 0 && BUSY_PROMPT.test(line) && SOLID_RULE_RE.test(lines[index - 1]!.trimEnd()));
+  if (prompt >= 0) {
+    const top = prompt - 1;
     const plain = lines[prompt]!;
     const rule = lines[top]!.trimEnd();
     const wide = rule.length >= WIDE_COLUMNS && /^☤ ❯(?: |$)/.test(plain);

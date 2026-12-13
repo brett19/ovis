@@ -67,8 +67,10 @@ it.each(["❯", "\n  second line", "first\n  ❯", "\n  ────────
 });
 
 it.each(["☤", "☤ ❯"])("keeps a divider and arrow in a multiline %s draft", async (prompt) => {
-  const draft = working(prompt, "first\n  ───────────\n  ❯", "⠦");
-  await expect(read(draft, draft, draft)).rejects.toMatchObject({ code: "input_draft" });
+  for (const tail of ["  ───────────\n  ❯", "──────────────\n☤", "─".repeat(49) + "\n❯"]) {
+    const draft = working(prompt, "first\n" + tail, "⠦");
+    await expect(read(draft, draft, draft)).rejects.toMatchObject({ code: "input_draft" });
+  }
 });
 
 it("refuses colors from a different screen height", async () => {
