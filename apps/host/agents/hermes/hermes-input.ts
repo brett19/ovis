@@ -3,6 +3,7 @@ import { ANSI_RE, findLastIndex, SOLID_RULE_RE } from "../../dialogs/shared.ts";
 const plainRow = (row: string): string => row.replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, "").replace(ANSI_RE, "");
 
 const BUSY_PROMPT = /^☤(?: |$)/;
+const WIDE_COLUMNS = 64;
 
 /** Hermes 0.23.6's classic CLI drops the ❯ and the lower rule below 64 columns while it works.
  * The status bar also has a ☤, above the upper rule. A ❯ typed after the compact prompt is a draft. */
@@ -10,13 +11,14 @@ function hermesInputRow(screen: string) {
   const rows = screen.split(/\r?\n/);
   const lines = rows.map(plainRow);
   const bottom = findLastIndex(lines, (line) => line.trim() !== "");
-  const top = findLastIndex(lines, (line, index) => index < bottom && SOLID_RULE_RE.test(line.trim()));
+  const top = findLastIndex(lines, (line, index) => index < bottom && SOLID_RULE_RE.test(line.trimEnd()));
   const prompt = top + 1;
   if (top >= 0 && BUSY_PROMPT.test(lines[prompt]!)) {
-    const wide = prompt === bottom - 1 && SOLID_RULE_RE.test(lines[bottom]!.trim());
-    if (prompt !== bottom && !wide) return null;
     const plain = lines[prompt]!;
-    const after = wide && /^☤ ❯(?: |$)/.test(plain) ? 2 : 0;
+    const rule = lines[top]!.trimEnd();
+    const wide = rule.length >= WIDE_COLUMNS && /^☤ ❯(?: |$)/.test(plain);
+    if (wide ? prompt !== bottom - 1 || lines[bottom]!.trimEnd() !== rule : prompt !== bottom) return null;
+    const after = wide ? 2 : 0;
     return { row: rows[prompt]!, plain, after, working: true, top };
   }
   const index = findLastIndex(lines, (line) => line.includes("❯") || BUSY_PROMPT.test(line));
