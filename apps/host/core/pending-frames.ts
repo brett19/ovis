@@ -324,6 +324,7 @@ export function createPendingFrames({ options, clients, attachments, serialize, 
               clearDraft: message.clear_draft, confirmation: draftConfirmations.get(client)?.get(message.pane_id),
               sendAnyway: message.send_anyway === true, agentOnly, sendNow: message.resend_id !== undefined, afterWriteFailure,
               writer: ovisWriter("composer", client.data.connectionId), expectedTarget: message.expected_target ?? message.pending_target,
+              agySelection: identity?.agySelection,
             });
             // sent at once as a turn of Codex's thread: what is queued from here on waits for that turn's own end
             if (turn) behindCodexTurn(message.pane_id, turn.over);

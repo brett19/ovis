@@ -207,7 +207,7 @@ export async function agyPaneProcess(
   return descendants?.length === 1 ? descendants[0]! : null;
 }
 
-export async function resolveAgyStore(pane: HerdrPane): Promise<AgyStore | null> {
+export async function resolveAgyStore(pane: Pick<HerdrPane, "agent" | "pane_id">): Promise<AgyStore | null> {
   if (pane.agent !== "agy" || (process.platform !== "linux" && process.platform !== "darwin")) return null;
   try {
     const owner = await agyPaneProcess(pane.pane_id);
@@ -244,7 +244,7 @@ function agyStartedOnNoSession(owner: { pid: number; argv?: string[] | null }): 
   return argv !== null && !argv.slice(1).some((arg) => AGY_SESSION_FLAGS.has(arg) || /^--(?:conversation|remote-agent|prompt|prompt-interactive)=/.test(arg));
 }
 
-export async function agyFreshSession(pane: HerdrPane, screen: string): Promise<string | null> {
+export async function agyFreshSession(pane: Pick<HerdrPane, "agent" | "pane_id">, screen: string): Promise<string | null> {
   // Windows names held locks from a shared, cached scan: an empty answer there proves no absence
   if (process.platform === "win32" || pane.agent !== "agy" || !agyStartScreenUnused(screen)) return null;
   try {

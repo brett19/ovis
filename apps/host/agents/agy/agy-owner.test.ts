@@ -8,6 +8,7 @@ import { paneConversation } from "../../panes/conversation.ts";
 import { forgetTranscriptState } from "../../panes/transcript-state.ts";
 import { holdForLife } from "../../platform/owner-guard.ts";
 import { resolveAgyStore } from "./agy-store.ts";
+import { agySelection } from "./agy-selection.ts";
 
 const pane = {
   pane_id: "left", terminal_id: "left", tab_id: "tab", workspace_id: "ws",
@@ -61,12 +62,20 @@ it.skipIf(process.platform === "win32")("restarting one agy in the same director
     try {
       const left = await start("left", 1);
       await start("right", 2);
+      const original = await agySelection("left");
+      const other = await agySelection("right");
+      expect(original).toBeString();
+      expect(other).toBeString();
       expect(await chat("left")).toEqual({ kind: "text", text: "prompt 1" });
       expect(await chat("right")).toEqual({ kind: "text", text: "prompt 2" });
       left.kill();
       await left.exited;
       expect(await chat("right")).toEqual({ kind: "text", text: "prompt 2" });
       await start("left", 3);
+      const replacement = await agySelection("left");
+      expect(replacement).toBeString();
+      expect(replacement).not.toBe(original);
+      expect(await agySelection("right")).toBe(other);
       expect(await chat("left")).toEqual({ kind: "text", text: "prompt 3" });
       expect(await chat("right")).toEqual({ kind: "text", text: "prompt 2" });
     } finally {

@@ -38,6 +38,7 @@ import { OMO_FORM_RE, omoAskOf, omoAsksFor } from "../agents/omo/omo-questions.t
 import type { AnswerClock } from "./answer-time.ts";
 import { codexQueuedPrompt, queuedQuestionCount } from "../agents/codex/codex-queue.ts";
 import { codexSelectionCurrent } from "../agents/codex/codex-send.ts";
+import { agySelection } from "../agents/agy/agy-selection.ts";
 import { OpenCodePromptState } from "../agents/opencode/opencode-prompt.ts";
 import { approvalHub, chatSent, heldCandidate, heldCandidates } from "./command-sends.ts";
 import { agyAskSeen, answersUnderWay, answerTurns, appliedClaudeReads, asked, askings, contentId, defaultOpenCodeState, FALLBACK_LOGGED_MAX, fallbackLogged, FORM_SETTLE_MS, formsAnswered, type OmpLookups, ompLookups, openCodeClosed, promptEpoch, QUEUE_ROLLOUT_MS, queueFronts, queueRollouts, trustsAnswered, waitingAskingId } from "./prompt-askings.ts";
@@ -83,7 +84,7 @@ function claudeInputBoxEndsScreen(screen: string): boolean {
   return /^[❯!]/.test(content) && !/^❯\s*\d+\./.test(content);
 }
 
-export async function readPrompt(paneId: string, codexHome?: string, openCodeStateDir?: string, openCodeState = defaultOpenCodeState, signal?: AbortSignal, settling?: (prompt: InteractivePrompt | null) => boolean): Promise<{ agent: string; status: string; prompt: InteractivePrompt | null; pane: HerdrPane; panes: HerdrPane[]; snapshot: SessionSnapshot; screen?: string | undefined; stale?: boolean; inputUnverified?: true | undefined }> {
+export async function readPrompt(paneId: string, codexHome?: string, openCodeStateDir?: string, openCodeState = defaultOpenCodeState, signal?: AbortSignal, settling?: (prompt: InteractivePrompt | null) => boolean): Promise<{ agent: string; status: string; prompt: InteractivePrompt | null; pane: HerdrPane; panes: HerdrPane[]; snapshot: SessionSnapshot; screen?: string | undefined; stale?: boolean; inputUnverified?: true | undefined; agyTarget?: string | undefined }> {
   const epoch = promptEpoch, before = openCodeState.checkpoint();
   const snapshot = await openCodeState.snapshot();
   if (epoch !== promptEpoch) throw new HerdrError("pane_not_found", "The terminal server was replaced");
@@ -101,7 +102,9 @@ export async function readPrompt(paneId: string, codexHome?: string, openCodeSta
   const known = await readKnownPrompt(paneId, pane, agent, codexHome, panes, openCodeStateDir, openCodeState, signal, true);
   if (epoch !== promptEpoch || known.stale) return { agent, status, prompt: null, pane, panes, snapshot, stale: true };
   const fallback = await fallbackCard(paneId, agent, status, known);
-  if (epoch !== promptEpoch || !codexSelectionCurrent(pane)) return { agent, status, prompt: null, pane, panes, snapshot, stale: true };
+  const agyTarget = agent === "agy" && (fallback ?? known).prompt ? await agySelection(paneId) : undefined;
+  if (agyTarget === null || epoch !== promptEpoch || !codexSelectionCurrent(pane)) return { agent, status, prompt: null, pane, panes, snapshot, stale: true };
+  const selection = agyTarget ?? pane.agent_session?.selection;
   if (claudeRead !== 0) {
     let obsolete = signal?.aborted === true;
     if (!obsolete && claudeRead < (appliedClaudeReads.get(paneId) ?? 0)) {
@@ -119,8 +122,8 @@ export async function readPrompt(paneId: string, codexHome?: string, openCodeSta
   }
   if (!fallback) {
     fallbackLogged.delete(paneId);
-    const prompt = settling?.(known.prompt) ? known.prompt : asked(paneId, known.prompt, turns, pane.agent_session?.selection);
-    return { agent, status, prompt, pane, panes, snapshot, screen: known.screen, inputUnverified: known.inputUnverified };
+    const prompt = settling?.(known.prompt) ? known.prompt : asked(paneId, known.prompt, turns, selection);
+    return { agent, status, prompt, pane, panes, snapshot, screen: known.screen, inputUnverified: known.inputUnverified, agyTarget };
   }
   if (!fallback.prompt) {
     fallbackLogged.delete(paneId);
@@ -130,12 +133,12 @@ export async function readPrompt(paneId: string, codexHome?: string, openCodeSta
   if (settling?.(fallback.prompt)) {
     return { agent, status, prompt: fallback.prompt, pane, panes, snapshot, screen: fallback.screen, inputUnverified: known.inputUnverified };
   }
-  const prompt = asked(paneId, fallback.prompt, turns, pane.agent_session?.selection)!;
+  const prompt = asked(paneId, fallback.prompt, turns, selection)!;
   if (!fallbackLogged.has(paneId) && fallbackLogged.size < FALLBACK_LOGGED_MAX) {
     fallbackLogged.add(paneId);
     console.warn(`prompt: ${agent} pane ${paneId} is blocked on a screen no reader knows; fallback card (${prompt.options.length} options)`);
   }
-  return { agent, status, prompt, pane, panes, snapshot, screen: fallback.screen, inputUnverified: known.inputUnverified };
+  return { agent, status, prompt, pane, panes, snapshot, screen: fallback.screen, inputUnverified: known.inputUnverified, agyTarget };
 }
 
 /**
