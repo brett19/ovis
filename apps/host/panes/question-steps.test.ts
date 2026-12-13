@@ -24,6 +24,7 @@ function lapsing(): { options: PromptRequestOptions; lapse: () => void; clock: T
 import { omoAskOf } from "../agents/omo/omo-questions.ts";
 import { ANSI_RE, type OmoAsk, parsedByPublicPrompt } from "../dialogs/shared.ts";
 import * as transcriptPaths from "./transcript-paths.ts";
+import * as agy from "../agents/agy/agy-selection.ts";
 import { ConversationNotStarted, ConversationUnavailable } from "../agents/common/conversation-shared.ts";
 import { typingLeases } from "../terminal/typing-lease.ts";
 
@@ -271,7 +272,9 @@ async function withPane(agent: string, screen: string, run: (pane: Pane) => Prom
   await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(path, resolve); });
   const previous = process.env["HERDR_SOCKET"];
   process.env["HERDR_SOCKET"] = path;
+  const owner = agent === "agy" ? spyOn(agy, "agySelection").mockResolvedValue("first") : undefined;
   try { await run(pane); } finally {
+    owner?.mockRestore();
     resolveTranscript?.mockRestore();
     if (previous === undefined) delete process.env["HERDR_SOCKET"];
     else process.env["HERDR_SOCKET"] = previous;
