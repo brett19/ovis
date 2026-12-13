@@ -3,6 +3,8 @@ import { ANSI_RE, findLastIndex } from "../../dialogs/shared.ts";
 
 const plainRow = (row: string): string => row.replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, "").replace(ANSI_RE, "");
 
+// Hermes caps the editor at eight rows. Line zero, the only row with a real prompt, can scroll off.
+const MAX_INPUT_ROWS = 8;
 const IDLE_RULE = /^(?:─{8,}|─+ .+ ─)$/u;
 const IDLE_PROMPT = /^ *(?:[a-z0-9][a-z0-9_-]{0,63} )?❯(?: |$)/u;
 
@@ -32,15 +34,12 @@ function hermesInputRow(screen: string) {
   if (wide && HERMES_RULE_RE.test(top) && bottom !== top) return null;
   if (working && wide && !plain.startsWith("☤ ❯ ")) return null;
   const after = working && !wide ? 0 : plain.indexOf("❯");
-  // A second rule and bare arrow can themselves be pasted text in an earlier input.
   if (plain.slice(after + 1).trim() === "") {
     if (working || (status < 0 && !wide)) return null;
-    for (let i = 0; i < prompt; i++) {
-      const line = lines[i]!;
-      if (i !== status && line.startsWith(HERMES_STATUS_BAR)) return null;
-      if (HERMES_SPINNER_RULE_RE.test(line)) return null;
-      if ((IDLE_PROMPT.test(line) || line.startsWith(" [📎")) && IDLE_RULE.test(lines[i - 1] ?? "")) return null;
-    }
+    // A second possible upper rule inside the editor (plus an optional image badge)
+    // leaves no way to distinguish a bare idle prompt from a typed arrow.
+    const above = lines.slice(Math.max(0, prompt - MAX_INPUT_ROWS - 1), prompt - 1);
+    if (above.some(line => IDLE_RULE.test(line) || HERMES_SPINNER_RULE_RE.test(line))) return null;
   }
   // 0.21.5 can show a lone idle hint while attaching, with different amounts of history above it.
   const height = rows.length - (screen.endsWith("\n") ? 1 : 0);
