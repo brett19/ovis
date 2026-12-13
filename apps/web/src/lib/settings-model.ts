@@ -182,6 +182,9 @@ export interface Settings {
    *  Claude apps, and Enter sends elsewhere (enterSendsOn). Kept in a key of its own (ENTER_SENDS_STORAGE_KEY) */
   enterSends: boolean | null;
   autoSendQueued: boolean;
+  /** "Use native queueing when available", only with autoSendQueued: a message sent while an agent that keeps its own
+   *  queue works (lib/compose.ts agentQueuesEnter: Claude Code) goes into that queue at once, not Ovis's */
+  queueToAgent: boolean;
   /** true: a tab herdr still names by its number shows a few words of its first message (lib/tabLabels.ts); false keeps tabs as they are */
   autoTabNames: boolean;
   composerArtifacts: boolean;
@@ -325,6 +328,7 @@ export const DEFAULT_SETTINGS: Settings = {
   chatWidth: "default",
   enterSends: null,
   autoSendQueued: true,
+  queueToAgent: false,
   autoTabNames: true,
   composerArtifacts: false,
   composerPasteSend: false,

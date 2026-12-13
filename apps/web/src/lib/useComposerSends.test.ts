@@ -667,3 +667,53 @@ it("does not resend a local Claude copy without its original target", async () =
     expect(pendingMessages.read(owner)).toMatchObject([{ id: copy.id, state: "held", error: { code: "pending_target_changed" } }]);
   } finally { pendingMessages.removeCopy(owner, copy.id); saved.restore(); }
 });
+
+// #6558: Claude's queue takes a plain Send while Claude works, at once, so it needs no connection when the turn ends
+it.each([
+  ["Claude, Claude's queue chosen", { agent: "claude", settings: { autoSendQueued: true, queueToAgent: true } }, ["immediate"]],
+  ["Claude, after the turn", { agent: "claude", settings: { autoSendQueued: true, queueToAgent: false } }, ["queue"]],
+  ["Claude, held, though Claude's queue was stored", { agent: "claude", settings: { autoSendQueued: false, queueToAgent: true } }, ["hold"]],
+  ["Pi, Claude's queue chosen", { agent: "pi", settings: { autoSendQueued: true, queueToAgent: true } }, ["queue"]],
+  // a card open: never typed into it, whatever the setting
+  ["Claude blocked on a card", { agent: "claude", agentStatus: "blocked", settings: { autoSendQueued: true, queueToAgent: true } }, ["queue"]],
+] as const)("a plain Send while %s", async (_name, extra, expected) => {
+  const deliveries: SubmitDelivery[] = [];
+  const actions = sends("agent-queue", { ok: true }, [], {
+    agentStatus: "working", inputAtRest: () => false, ...extra,
+    submitComposerMessage: (_text, delivery) => { deliveries.push(delivery); return Promise.resolve({ ok: true }); },
+  });
+  expect(await actions.composerSend("follow up")).toBe(true);
+  expect(deliveries).toEqual([...expected]);
+});
+
+it("Claude's queue leaves Alt+Enter held and Send now in Ovis's queue to steer", async () => {
+  const deliveries: SubmitDelivery[] = [];
+  const deps: Partial<ComposerSendsDeps> = {
+    agentStatus: "working", inputAtRest: () => false, settings: { autoSendQueued: true, queueToAgent: true },
+    submitComposerMessage: (_text, delivery) => { deliveries.push(delivery); return Promise.resolve({ ok: true }); },
+  };
+  await sends("agent-queue-hold", { ok: true }, [], deps).composerSend("later", undefined, false, false, false, true);
+  await sends("agent-queue-now", { ok: true }, [], deps).composerSend("now", undefined, false, false, true);
+  expect(deliveries).toEqual(["hold", "queue"]);
+});
+
+it("a draft in Claude's box sends the message to Ovis's queue instead, and only a typed one counts as sent", async () => {
+  const deliveries: SubmitDelivery[] = [], shown: string[] = [];
+  const actions = sends("agent-queue-draft", { ok: true }, shown, {
+    agentStatus: "working", inputAtRest: () => false, settings: { autoSendQueued: true, queueToAgent: true },
+    submitComposerMessage: (_text, delivery) => {
+      deliveries.push(delivery);
+      return Promise.resolve(delivery === "immediate"
+        ? { ok: false, code: "input_draft", message: "Claude Code's input box has a draft", draft: "mine" }
+        : { ok: true, pending: { id: "p1", request_id: 1, text: "follow up", state: "queued", created_at: "2026-12-13T00:00:00Z" } } as SubmitResult);
+    },
+  });
+  expect(await actions.composerSend("follow up")).toBe(true);
+  expect(deliveries).toEqual(["immediate", "queue"]);
+  expect(shown).toEqual([]);
+
+  const typed: string[] = [];
+  const direct = sends("agent-queue-typed", { ok: true }, typed, { agentStatus: "working", inputAtRest: () => false, settings: { autoSendQueued: true, queueToAgent: true } });
+  expect(await direct.composerSend("follow up")).toBe(true);
+  expect(typed).toEqual(["follow up"]);
+});

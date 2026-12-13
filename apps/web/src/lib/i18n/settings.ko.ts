@@ -171,6 +171,8 @@ export const SETTINGS_KO: Record<string, string> = {
   "Add combination": "조합 추가",
   "Already added": "이미 추가됨",
   "Send queued messages automatically": "대기 메시지 자동 전송",
+  "Use native queueing when available": "가능하면 에이전트 자체 대기열 사용",
+  "Needs Send queued messages automatically.": "대기 메시지 자동 전송이 켜져 있어야 합니다.",
   "Clipboard from a pane": "패널에서 클립보드로 복사",
   "Show pictures in the terminal": "터미널에 그림 표시",
   "Keyboard only from the key bar": "키보드는 키 바에서만",

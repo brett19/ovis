@@ -171,6 +171,8 @@ export const SETTINGS_JA: Record<string, string> = {
   "Add combination": "組み合わせを追加",
   "Already added": "追加済み",
   "Send queued messages automatically": "送信待ちメッセージを自動で送信",
+  "Use native queueing when available": "ネイティブのキューを使える場合は使う",
+  "Needs Send queued messages automatically.": "「送信待ちメッセージを自動で送信」が必要です。",
   "Clipboard from a pane": "ペインからクリップボードへ",
   "Show pictures in the terminal": "ターミナルに画像を表示",
   "Keyboard only from the key bar": "キーボードはキーバーからのみ",
