@@ -4,6 +4,8 @@ Use `sessions` for an agent already running in a terminal. Chat and Terminal add
 pane. Reading the conversation or opening its terminal does not restart the agent. The SDK needs
 an Ovis host and no separate agent service.
 
+For the code behind these calls, see [How Ovis controls a live session](native-sessions.md).
+
 ## Find a live agent
 
 Set `OVIS_URL` to your host and supply the usual `OVIS_TOKEN` or `OVIS_DEVICE_TOKEN`.
@@ -85,6 +87,29 @@ if (next && choices.binding) {
 
 A stale pick fails with HTTP 409. Refresh the choices before trying again. Older clients
 can still submit a model or effort without a binding.
+
+## Answer a question in Chat
+
+Run `ovis sdk call sessions.prompt --pane-id w1:p1` to read the current card.
+Show the question and its options to the person making the choice. When they choose
+an option, pass its zero-based index and the ID of the card they saw.
+
+```ts
+async function choose(promptId: string, optionIndex: number) {
+    await live.answer({ prompt_id: promptId, option_index: optionIndex })
+}
+```
+
+The CLI and MCP take the same fields inside `answer`. For example, this call sends
+the second option. Replace `CARD_ID` with the ID from `prompt.id`.
+
+```sh
+ovis sdk call sessions.answer --pane-id w1:p1 --answer '{"prompt_id":"CARD_ID","option_index":1}'
+```
+
+On `prompt_changed`, fetch the new card and ask for a fresh choice. On
+`outcome_unknown`, inspect the pane before taking any further action. Both prompt tools
+require a driving client. Use Terminal when the agent displays an unsupported menu.
 
 ## Watch one pane
 
