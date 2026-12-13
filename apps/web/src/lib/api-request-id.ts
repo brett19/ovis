@@ -7,6 +7,8 @@ function request(page: Transport, url: string, init?: RequestInit): Promise<Resp
   const origin = typeof location === "undefined" ? "http://localhost" : location.origin;
   const target = new URL(url, origin);
   if (target.origin !== origin || !target.pathname.startsWith("/api/")) return page.fetch(url, init);
+  // Connection diagnostics have their own trace ID and a fixed, minimal header set.
+  if (target.pathname === "/api/connection-diagnostics") return page.fetch(url, init);
   const headers = new Headers(init?.headers);
   if (isMachinePath(target.pathname) && !headers.has("x-herdr-machine")) headers.set("x-herdr-machine", "1");
   if (!headers.has("x-request-id")) {
