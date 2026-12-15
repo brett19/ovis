@@ -59,7 +59,12 @@ export function createCore({ options, shellAgents, devices, preferences, usage, 
 }) {
   const sidecar = typeof options.sidecar === "function" ? options.sidecar() : options.sidecar ?? (options.terminalAttach === undefined ? sidecarAvailable() : options.terminalAttach !== false);
   const sessions = new SessionManager(options.herdrIdentity);
-  const agents = new AgentController(options, sessions, shellAgents);
+  // the shared settings decide it for every app, an older one that never heard of the setting too
+  const nativeQueue = () => {
+    const settings = preferences.get().settings;
+    return settings["queueToAgent"] === true && settings["autoSendQueued"] !== false;
+  };
+  const agents = new AgentController({ ...options, nativeQueue }, sessions, shellAgents);
   const { terminalAttach, terminalAttachKnown } = sessions.attachSupport(options.terminalAttach, sidecar);
   const retryFor = options.attachRetryForMs ?? ATTACH_RETRY_FOR_MS;
   const heldRetry = options.attachHeldRetryMs ?? ATTACH_HELD_RETRY_MS;

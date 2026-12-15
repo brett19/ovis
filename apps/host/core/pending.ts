@@ -134,7 +134,10 @@ const FIRST_MESSAGE_RECEIPTS = 8;
 
 export function createPendingDelivery({ options, clients, attachments, sight, serialize, lastTyped, typedInto = () => 0, captureLifetime, submitText, authorizeSocket, clientSnapshot, omo, queueHeld = () => false, cardWaiting = () => false, SUBMIT_DEADLINE_MS, SUBMIT_DELAY_MS, TYPED_SETTLE_MS }: {
   options: { pendingStartTimeoutMs?: number; piReceiptLimit?: number; submitDeadlineMs?: number; submitDelayMs?: number; ompReportPollMs?: number; ompStartupMs?: number; claudeDialogPollMs?: number; openCodeStateDir?: string; codexHome?: string;
-    currentLifetime?: () => string | undefined; codexServers?: Pick<CodexServers, "steerTarget">; stateDir?: string; herdrFailure?: HerdrFailureView };
+    currentLifetime?: () => string | undefined; codexServers?: Pick<CodexServers, "steerTarget">; stateDir?: string; herdrFailure?: HerdrFailureView;
+    /** "Use native queueing when available", as the PC's shared settings hold it: a chat message queued while Claude
+     * works is typed at once, into Claude's own queue, whatever app sent it (pending-frames.ts) */
+    nativeQueue?: () => boolean };
   clients: Set<Client>;
   attachments: ReadonlyMap<string, AttachmentView>;
   sight: (client: Client, paneId: string) => TerminalSighting;

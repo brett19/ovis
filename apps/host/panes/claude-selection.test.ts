@@ -158,6 +158,45 @@ describe.skipIf(process.platform !== "linux")("foreground Claude selection", () 
     expect(queue.list()).toMatchObject([{ state: step === "paste" ? "held" : "uncertain" }]);
   });
 
+  // "Use native queueing when available", as the PC's settings hold it: an app that only knows Ovis's queue gets it too
+  it("types a message queued while Claude works at once, into Claude's own queue, when the PC's settings say so", async () => {
+    await foregroundChoice(pane);
+    const typed: string[] = [];
+    const queue = claudeQueue(pane, Promise.resolve(), undefined, { nativeQueue: () => true, submitText: async (text) => { typed.push(text); } });
+    await queue.submit();
+    expect(typed).toEqual(["FOLLOWUP"]);
+    expect(queue.writes).toEqual(["immediate"]);
+    expect(queue.list()).toEqual([]);
+    expect(queue.results()).toMatchObject([{ id: 1, ok: true, typed_now: true }]);
+    expect(queue.results()[0]!.pending).toBeUndefined();
+  });
+
+  it("leaves a message in Ovis's queue when Claude's box holds a draft, or the setting is off", async () => {
+    await foregroundChoice(pane);
+    const drafted = claudeQueue(pane, Promise.resolve(), undefined, { nativeQueue: () => true,
+      submitText: async () => { throw new herdr.HerdrError("input_draft", "Claude Code's input box has a draft"); } });
+    await drafted.submit();
+    expect(drafted.writes).toEqual([]);
+    expect(drafted.list()).toMatchObject([{ state: "queued" }]);
+    expect(drafted.results()).toMatchObject([{ id: 1, ok: true, pending: { state: "queued" } }]);
+
+    const off = claudeQueue(pane, Promise.resolve(), undefined, { nativeQueue: () => false });
+    await off.submit();
+    expect(off.writes).toEqual([]);
+    expect(off.list()).toMatchObject([{ state: "queued" }]);
+  });
+
+  it("keeps a message behind the ones already in Ovis's queue, in order", async () => {
+    await foregroundChoice(pane);
+    let native = false;
+    const queue = claudeQueue(pane, Promise.resolve(), undefined, { nativeQueue: () => native });
+    await queue.submit(1);
+    native = true;
+    await queue.submit(2);
+    expect(queue.writes).toEqual([]);
+    expect(queue.list()).toMatchObject([{ state: "queued" }, { state: "queued" }]);
+  });
+
   it("does not join a draft that appeared after the write gate admitted the paste", async () => {
     await foregroundChoice(pane);
     const draft = ["─".repeat(60), "❯ my own draft", "─".repeat(60)].join("\n");

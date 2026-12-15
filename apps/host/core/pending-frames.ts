@@ -272,6 +272,26 @@ export function createPendingFrames({ messageWriter, options, clients, attachmen
                 waited = true;
               }
             }
+            // "Use native queueing when available": Claude Code queues a message Enter sends mid-turn itself, where it runs
+            // even if this app's connection drops before the turn ends. Typed as Send now types it, which refuses a box
+            // with a person's draft in it before typing anything; such a refusal leaves the message to this queue.
+            if (!waited && message.delivery === "queue" && context.working && !held && !cardBlocked && options.nativeQueue?.() === true
+              && localClaude(context.identity.agent) && initialHold === undefined && message.pending_target === undefined
+              && !pending.waiting(message.pane_id) && !typedDuringStart()) {
+              const sendingAt = new Date().toISOString();
+              try {
+                const framedNow = submitFraming(message.text, message.payload, false);
+                const authorize = () => { authorizeSocket(client); authorizePending(client, message.pane_id, lease!); };
+                authorize();
+                await submitText(message.pane_id, framedNow.text, framedNow.payload, arrivedAt, false, authorize, {
+                  nonPiOnly: true, agentOnly, afterWriteFailure, submittedClaude,
+                  writer: messageWriter("composer", client, message.pane_id, context.identity),
+                });
+                return { ok: true, sending_at: sendingAt };
+              } catch (error) {
+                if (uncertain || !(error instanceof HerdrError) || !submitNotTyped(error.code)) throw error;
+              }
+            }
             if (!waited) pending.observe(message.pane_id, held && !context.working ? "working" : context.pane.agent_status, mark);
             // hold: kept for the owner's Send now, never sent by the turn's end. A queue request accepted over a
             // waiting card while herdr already reports the agent at rest is also held so clearing the card cannot

@@ -6,9 +6,11 @@ import { connectionData, type Client } from "./connections.ts";
 import { createPendingDelivery } from "./pending.ts";
 
 /** One attached writer and a pane whose serialized lane the test can release. */
-export function claudeQueue(paneId: string, lane: Promise<void>, beforeWrite?: (step: "paste" | "Enter") => void | string) {
+export function claudeQueue(paneId: string, lane: Promise<void>, beforeWrite?: (step: "paste" | "Enter") => void | string,
+  { nativeQueue, submitText }: { nativeQueue?: () => boolean; submitText?: (text: string) => Promise<void> } = {}) {
   const settled = Promise.withResolvers<void>();
   const writes: string[] = [];
+  const results: Extract<ServerMessage, { type: "submit-result" }>[] = [];
   let screen = "";
   spyOn(herdr, "paneScrollInfo").mockResolvedValue(null);
   spyOn(herdr, "paneRead").mockImplementation(async () => ({ text: screen, pane_id: paneId, tab_id: "t", workspace_id: "w",
@@ -31,6 +33,7 @@ export function claudeQueue(paneId: string, lane: Promise<void>, beforeWrite?: (
     getBufferedAmount: () => 0,
     send: (value: string) => {
       const frame = JSON.parse(value) as ServerMessage;
+      if (frame.type === "submit-result") results.push(frame);
       if (frame.type === "pending-messages" && (frame.removed?.length || frame.messages.some(message => message.state === "held" || message.state === "uncertain"))) settled.resolve();
       return 1;
     },
@@ -45,16 +48,19 @@ export function claudeQueue(paneId: string, lane: Promise<void>, beforeWrite?: (
   const facts = { attached: true, origin: true, sameAttachment: true, samePty: true, sameClaim: true, claimed: true,
     member: true, ready: true, held: false, currentHeld: false, mirror: false, cols: 120 };
   const delivery = createPendingDelivery({
-    options: { submitDelayMs: 0 }, clients: new Set([owner]), attachments: new Map(),
+    options: { submitDelayMs: 0, ...(nativeQueue ? { nativeQueue } : {}) }, clients: new Set([owner]), attachments: new Map(),
     sight: (() => ({ facts: () => facts, write: () => {} })) as unknown as Parameters<typeof createPendingDelivery>[0]["sight"],
-    serialize, lastTyped: new Map(), submitText: async () => { writes.push("immediate"); }, authorizeSocket: () => {},
+    serialize, lastTyped: new Map(), submitText: async (_pane, text) => { await submitText?.(text); writes.push("immediate"); }, authorizeSocket: () => {},
     clientSnapshot: async (): Promise<SessionSnapshot> => ({ panes: [await selectedClaudePane(row)], agents: [], layouts: [],
       tabs: [], workspaces: [], protocol: 1, version: "test" }),
     omo: { sessionOf: () => null }, SUBMIT_DEADLINE_MS: 1_000, SUBMIT_DELAY_MS: 0, TYPED_SETTLE_MS: 0,
   });
   return {
     first: () => delivery.queueFirstMessage(paneId, "FIRST", "claude", owner.data.connectionId),
-    submit: () => delivery.pendingFrames.submit(owner, { type: "submit", id: 1, pane_id: paneId, text: "FOLLOWUP", payload: "FOLLOWUP", delivery: "queue" }),
+    submit: (id = 1) => delivery.pendingFrames.submit(owner, { type: "submit", id, pane_id: paneId, text: "FOLLOWUP", payload: "FOLLOWUP", delivery: "queue" }),
+    /** the submit-result frames the owner was sent */
+    results: () => results,
+    writes,
     resend: async () => {
       await delivery.pendingFrames.submit(owner, { type: "submit", id: 2, pane_id: paneId, text: "FOLLOWUP", payload: "FOLLOWUP", resend_id: "old-copy" });
       return writes;

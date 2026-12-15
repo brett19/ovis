@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MAX_MUTED_PANES, MAX_PINS, MAX_TAB_LABEL_LENGTH, MAX_TAB_LABELS } from "../../../packages/protocol/preferences.ts";
-import { handlePreferencesRequest, PreferenceStore } from "./preferences.ts";
+import { handlePreferencesRequest, PreferenceStore, serverSettingDefaults } from "./preferences.ts";
 
 const roots: string[] = [];
 const root = (): string => { const dir = mkdtempSync(join(tmpdir(), "herdr-preferences-")); roots.push(dir); return dir; };
@@ -705,5 +705,24 @@ describe("a damaged preferences file", () => {
     expectPrivate(bad(dir));
     expect(files(dir)).toEqual(["preferences-id.json", "preferences.json", "preferences.json.bad"]);
     expect(new PreferenceStore(dir).get()).toEqual(named({ revision: 4, settings: { theme: "light" }, muted_panes: [] }));
+  });
+
+  it("holds OVIS_SETTING_DEFAULTS' shared settings until someone chooses, and keeps the choice", async () => {
+    const dir = root();
+    const before = process.env["OVIS_SETTING_DEFAULTS"];
+    process.env["OVIS_SETTING_DEFAULTS"] = JSON.stringify({ queueToAgent: true, terminalFontSize: 22 });
+    try {
+      const store = new PreferenceStore(dir);
+      expect(store.get().settings).toEqual({ queueToAgent: true });
+      await put(store, JSON.stringify({ settings: { theme: "light" } }));
+      expect(new PreferenceStore(dir).get().settings).toEqual({ queueToAgent: true, theme: "light" });
+      await put(store, JSON.stringify({ settings: { queueToAgent: false } }));
+      expect(new PreferenceStore(dir).get().settings).toEqual({ queueToAgent: false, theme: "light" });
+      expect(serverSettingDefaults({ OVIS_SETTING_DEFAULTS: "not json" })).toEqual({});
+      expect(serverSettingDefaults({})).toEqual({});
+    } finally {
+      if (before === undefined) delete process.env["OVIS_SETTING_DEFAULTS"];
+      else process.env["OVIS_SETTING_DEFAULTS"] = before;
+    }
   });
 });

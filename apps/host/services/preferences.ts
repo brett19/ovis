@@ -38,8 +38,27 @@ class PreferencesRevisionConflict extends Error {}
  * a browser tells a folder that started over by it. A damaged one is left as it is and no id is sent
  * (browsers then go by the revision): a new one would tell them the folder started over when it did not.
  */
+/**
+ * Shared settings this server holds a value for before anyone chose one, from OVIS_SETTING_DEFAULTS (a JSON object of
+ * shared setting names, as `{"queueToAgent":true}`): a browser takes the server's value of a setting it has not changed
+ * itself (apps/web/src/lib/preferencesSync.ts), and a choice made later is stored and wins. Unset, none.
+ */
+export function serverSettingDefaults(env: Readonly<Record<string, string | undefined>> = process.env): SharedPreferences["settings"] {
+  const text = env["OVIS_SETTING_DEFAULTS"]?.trim();
+  if (!text) return {};
+  let parsed: unknown;
+  try { parsed = JSON.parse(text); } catch { parsed = null; }
+  const body = sharedPreferencesBody({ settings: parsed });
+  if (body === null) {
+    console.error("OVIS_SETTING_DEFAULTS is not a JSON object of shared settings; no setting has a server default");
+    return {};
+  }
+  return body.settings;
+}
+
 export class PreferenceStore {
-  private current: SharedPreferences = { revision: 0, settings: {}, muted_panes: [] };
+  private readonly defaults = serverSettingDefaults();
+  private current: SharedPreferences = { revision: 0, settings: { ...this.defaults }, muted_panes: [] };
   private readonly path: string;
   private readonly mutesPath: string;
   private readonly labelsPath: string;
@@ -115,7 +134,7 @@ export class PreferenceStore {
     }
     const revision = isJsonObject(parsed) && Number.isSafeInteger(parsed["revision"]) ? parsed["revision"] as number : 0;
     const labels = this.current.tab_labels;
-    return { revision: Math.max(0, revision), ...(typeof this.stateId === "string" ? { state_id: this.stateId } : {}), settings: body.settings, ...(body.pins === undefined ? {} : { pins: body.pins }), muted_panes: this.current.muted_panes, ...(labels === undefined ? {} : { tab_labels: labels }) };
+    return { revision: Math.max(0, revision), ...(typeof this.stateId === "string" ? { state_id: this.stateId } : {}), settings: { ...this.defaults, ...body.settings }, ...(body.pins === undefined ? {} : { pins: body.pins }), muted_panes: this.current.muted_panes, ...(labels === undefined ? {} : { tab_labels: labels }) };
   }
 
   get(): SharedPreferences { return this.current; }
