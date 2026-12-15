@@ -59,6 +59,9 @@ export function compile(mutation?: Mutation) {
       "apps/host/terminal/typing-lease.ts": { ...leases, typingLeases: new leases.TypingLeases() },
       "apps/host/terminal/input-guard.ts": {}, "apps/host/terminal/mirror.ts": {}, "apps/host/terminal/windows-control.ts": {},
       "apps/host/panes/conversation-monitor.ts": { ConversationMonitor: class { unwatch() {} } },
+      // Claude's live chat text reads screens and session files: no attach or join schedule reaches it
+      "apps/host/agents/claude/claude-live-text.ts": { ClaudeLiveText: class { kick() {} recorded() {} stop() {} } },
+      "apps/host/panes/transcript-pages.ts": {},
       ...edges,
     };
     const requireFrom = (file: string) => (specifier: string) => {

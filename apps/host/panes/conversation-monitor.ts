@@ -46,6 +46,11 @@ export class ConversationMonitor {
 
   get size(): number { return this.panes.size; }
 
+  /** The native transcript a watched pane resolved to, as of its last resolve (every few seconds): null when none */
+  transcript(paneId: string): NativeTranscript | null {
+    return this.panes.get(paneId)?.transcript ?? null;
+  }
+
   watch(paneId: string): void {
     if (this.stopped || this.panes.has(paneId)) return;
     this.panes.set(paneId, { transcript: null, nextResolve: 0, resolving: false });

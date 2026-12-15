@@ -434,3 +434,45 @@ describe("conversationStream", () => {
     expect(reconcileLiveStreamOverlay(repeated, { historyId: "h1", turns: repeatedFinal, liveStatus: false })).toBeNull();
   });
 });
+
+// Claude Code's reply as its terminal draws it (apps/host/agents/claude/claude-live-text.ts): ordinary live text whose
+// words differ from the transcript's, which the host replaces with the recorded text before saying the file changed
+describe("drawn Claude text handed to the transcript", () => {
+  const user: ConversationTurn = { role: "user", ts: "1", parts: [{ kind: "text", text: "Tell me about lighthouses" }] };
+  const thinking = { kind: "thinking", text: "plan" } as const;
+  const recordedText = "Before **electric** light, a lighthouse was a fire.";
+  const tool = { kind: "tool", name: "bash", input: "ls", output: "", summary: "ls" } as const;
+  const turn = (...parts: ConversationTurn["parts"]): ConversationTurn => ({ role: "assistant", ts: "2", parts });
+  const delta = (text: string, item: string) => ({ type: "conversation-delta", pane_id: "p", kind: "text", delta: text, item_id: item }) as const;
+  const shown = (overlay: ReturnType<typeof applyConversationDelta>, turns: ConversationTurn[]) => {
+    const reconciled = reconcileLiveStreamOverlay(overlay, { historyId: "h", turns, liveStatus: true });
+    const tail = mergeLiveStreamTail(turns.at(-1), reconciled, null).turn;
+    return { overlay: reconciled, parts: tail?.role === "assistant" ? tail.parts : [] };
+  };
+
+  it("shows the block once at every step, with nothing gone in between", () => {
+    const before = [user, turn(thinking)];
+    const context = { historyId: "h", turnCount: 2, lastTurn: before.at(-1) };
+    let overlay = applyConversationDelta(null, delta("Before electric light, a lighthouse", "screen-1"), context);
+    overlay = applyConversationDelta(overlay, delta("\nwas a fire.", "screen-1"), context);
+    expect(shown(overlay, before).parts).toEqual([thinking, { kind: "text", text: "Before electric light, a lighthouse\nwas a fire." }]);
+    // the host saw the block in the session file: its recorded text, before the news that brings the read
+    overlay = applyConversationDelta(overlay, delta(recordedText, "recorded-1"), context);
+    expect(shown(overlay, before).parts).toEqual([thinking, { kind: "text", text: recordedText }]);
+    // the read lands, then the tool call the turn goes on with
+    const read = shown(overlay, [user, turn(thinking, { kind: "text", text: recordedText })]);
+    expect(read.parts).toEqual([thinking, { kind: "text", text: recordedText }]);
+    const withTool = shown(read.overlay, [user, turn(thinking, { kind: "text", text: recordedText }, tool)]);
+    expect(withTool.parts).toEqual([thinking, { kind: "text", text: recordedText }, tool]);
+    // the next block Claude draws comes as a new item and keeps the recorded one
+    const next = applyConversationDelta(withTool.overlay, delta("All done.", "screen-2"), context);
+    expect(shown(next, [user, turn(thinking, { kind: "text", text: recordedText }, tool)]).parts)
+      .toEqual([thinking, { kind: "text", text: recordedText }, tool, { kind: "text", text: "All done." }]);
+  });
+
+  it("would show the block twice if the drawn text met the read unchanged", () => {
+    const context = { historyId: "h", turnCount: 2, lastTurn: turn(thinking) };
+    const overlay = applyConversationDelta(null, delta("Before electric light, a lighthouse\nwas a fire.", "screen-1"), context);
+    expect(shown(overlay, [user, turn(thinking, { kind: "text", text: recordedText })]).parts).toHaveLength(3);
+  });
+});

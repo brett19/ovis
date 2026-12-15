@@ -1,4 +1,6 @@
-import { checkedHerdrSocket, type HerdrFailureView } from "../herdr/client.ts";
+import { checkedHerdrSocket, paneRead, type HerdrFailureView } from "../herdr/client.ts";
+import { ClaudeLiveText } from "../agents/claude/claude-live-text.ts";
+import { transcriptPage } from "../panes/transcript-pages.ts";
 import type { ClientMessage, ServerMessage } from "../../../packages/protocol/protocol.ts";
 import { RECEIPT_RESUME_ID } from "../../../packages/protocol/receipt-resume.ts";
 import { ConversationMonitor } from "../panes/conversation-monitor.ts";
@@ -104,8 +106,39 @@ export function createTerminalRegistry({ options, clients, stopped, terminalAtta
 
   const conversations = new ConversationMonitor((paneId, signature) => {
     transcriptChanged?.(paneId);
+    // first: the recorded text of a block the Chats show as drawn, so the read this news brings finds the same words
+    claudeLiveText.recorded(paneId);
     notifyConversation(paneId, signature);
   }, options.codexHome, options.devinDbPath, options.opencodeDb, options.hermesHome, options.grokHome, options.museData);
+
+  // Claude Code writes a reply to its session file only once each block is done: the Chats see the block as Claude
+  // draws it meanwhile, then its recorded text (claude-live-text.ts)
+  const claudeLiveText = new ClaudeLiveText({
+    wanted: () => {
+      const panes = new Set<string>();
+      for (const client of clients) {
+        for (const paneId of [...client.data.attached.keys(), ...client.data.conversationWatches]) {
+          if (!panes.has(paneId) && conversations.transcript(paneId)?.source === "claude-transcript" && follows(client, paneId)) panes.add(paneId);
+        }
+      }
+      return panes;
+    },
+    idle: () => conversations.size === 0,
+    read: async (paneId) => (await paneRead({ paneId, source: "visible", format: "text" })).text,
+    turns: (paneId) => {
+      const transcript = conversations.transcript(paneId);
+      return transcript?.source === "claude-transcript" ? transcriptPage(transcript.source, transcript.path, {}).turns : null;
+    },
+    // a busy connection skips a frame rather than queue it: the reader then sends the whole block again
+    emit: (frame) => {
+      let delivered = true;
+      for (const client of clients) {
+        if (!follows(client, frame.pane_id)) continue;
+        if (backlog(client) >= OUTPUT_LOW_BYTES || send(client, frame, () => {}) === 0) delivered = false;
+      }
+      return delivered;
+    },
+  });
 
   function releaseConversation(paneId: string): void {
     let followed = false;
@@ -868,6 +901,7 @@ export function createTerminalRegistry({ options, clients, stopped, terminalAtta
         }
         watches.add(message.pane_id);
         conversations.watch(message.pane_id);
+        claudeLiveText.kick();
         return;
       }
       if (message.enabled) {
@@ -877,6 +911,7 @@ export function createTerminalRegistry({ options, clients, stopped, terminalAtta
         }
         client.data.conversationInterests.add(message.pane_id);
         conversations.watch(message.pane_id);
+        claudeLiveText.kick();
       } else {
         client.data.conversationInterests.delete(message.pane_id);
         releaseConversation(message.pane_id);
@@ -956,5 +991,5 @@ export function createTerminalRegistry({ options, clients, stopped, terminalAtta
   };
 
   const views: ReadonlyMap<string, AttachmentView> = attachments;
-  return { attachments: views, conversations, notifyConversation, notifyConversationDelta, reconcileOutput, closeAttachment, closeAttachments, paneMoved, detachClaimed, dropClaims, releaseFit, sight, poke, drainOutput, terminalFrames };
+  return { attachments: views, conversations, claudeLiveText, notifyConversation, notifyConversationDelta, reconcileOutput, closeAttachment, closeAttachments, paneMoved, detachClaimed, dropClaims, releaseFit, sight, poke, drainOutput, terminalFrames };
 }
