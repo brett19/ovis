@@ -2393,6 +2393,7 @@ button.chat-turn-file-btn:focus-visible {
 }
 
 .chat-inline-error { color: var(--status-blocked); }
+.chat-updating.is-delayed { color: var(--status-blocked); }
 
 .chat-sent-waiting-list {
   display: flex;
