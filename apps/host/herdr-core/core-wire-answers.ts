@@ -8,6 +8,7 @@ import { descendantProcesses, windowsProcessTable } from "../platform/windows-pr
 import { jobProcessesBelow, linuxForegroundJob } from "../platform/foreground-job.ts";
 import { PAINT_END } from "./attach-session.ts";
 import { type HcConnection, HcError, HcReplyError } from "../../../packages/hc/connection.ts";
+import type { Terminal } from "../../../packages/hc/hc-api.generated.ts";
 import { foreignLayout, OVIS_LAYOUT_DOC, type PaneDirection } from "../../../packages/hc/layout-doc.ts";
 import { AGENT_LABELS, isCmdProcess, isHermesInstalledLauncher, SHELL_AGENT_KINDS } from "../../../packages/hc/agent-identity.ts";
 import { AGENT_INPUT_DRAFT_MESSAGE } from "../../../packages/protocol/submit-outcome.ts";
@@ -148,11 +149,28 @@ export function createAnswers(hc: HcConnection, firstTurn: FirstTurn, forgetTurn
    * app's document, and the git folder identity behind each workspace's facts that git gave.
    */
   type ReadResult = Awaited<ReturnType<typeof readCore>> & { gitIds: Map<string, string | null>; started: Map<string, string>; processInfos?: Record<string, PaneProcessInfo> };
+  const listTerminals = async (): Promise<Terminal[]> => {
+    const from = places.begin();
+    const list = await hc.call("terminal.list", {});
+    places.listedAt(from, list.terminals, list.machines?.length ?? 0);
+    return list.terminals;
+  };
+  /** This PC's terminals as they are now: each read by itself where listing them would wait for other machines (PanePlaces `roster`). */
+  const liveTerminals = async (): Promise<Terminal[]> => {
+    const roster = options.otherMachine ? undefined : places.roster();
+    if (!roster) return listTerminals();
+    const found = await Promise.all(roster.map((address) => hc.call("terminal.get", { terminal: address }))).catch((error: unknown) => {
+      // one is gone (removed), or hc refused: the list says which are left
+      if (error instanceof HcError) return null;
+      throw error;
+    });
+    return found && places.roster() === roster ? found.filter((entry) => entry.state === "live") : listTerminals();
+  };
   const readOnce = async (): Promise<ReadResult> => {
     const began = Date.now();
     const stamp = places.begin();
     const { shown, own, terminals: listed } = await readCore(hc, {
-      firstTurn, sessionOf, host: coreHost(options.otherMachine, platform),
+      firstTurn, sessionOf, host: coreHost(options.otherMachine, platform), list: liveTerminals,
       shown: (terminals) => {
         forgetTurns(new Set(terminals.map((terminal) => terminal.address)));
         return options.codexSession && terminals.some(needsJob) ? terminals.map(withJob) : terminals;
@@ -240,7 +258,7 @@ export function createAnswers(hc: HcConnection, firstTurn: FirstTurn, forgetTurn
     if (!found.own) throw new AdapterError("unsupported", "the Herdr app arranges this core's workspaces, tabs and panes");
     return found;
   };
-  const layoutOptions = { snapshot: read, newId: newLayoutId, terminal, terminalEnv: options.terminalEnv, startFolder };
+  const layoutOptions = { snapshot: read, newId: newLayoutId, terminal, terminalEnv: options.terminalEnv, startFolder, started: () => places.mayHaveStarted() };
   const layouts = new LayoutStore(hc, layoutOptions);
   // Each operation keeps its own authority through snapshot, environment and reconnect waits.
   const guardedLayouts = (beforeWrite?: () => void) => !beforeWrite ? layouts : new LayoutStore({
@@ -265,7 +283,13 @@ export function createAnswers(hc: HcConnection, firstTurn: FirstTurn, forgetTurn
 
   const host = coreHost(options.otherMachine, platform);
   const snapshotPaneOf = async (paneId: string, missing = "pane_not_found"): Promise<HerdrPane> => {
-    const found = (await snapshot()).panes.find((pane) => pane.pane_id === paneId);
+    const paneIn = (shown: SessionSnapshot) => shown.panes.find((pane) => pane.pane_id === paneId);
+    let found = paneIn(await snapshot());
+    if (!found && places.roster()) {
+      // just started, and hc's event for it is still on its way
+      places.mayHaveStarted();
+      found = paneIn(await snapshot());
+    }
     if (!found) throw new AdapterError(missing, `pane ${paneId} not found`);
     return found;
   };

@@ -246,6 +246,11 @@ const PLACE_KEEPING_EVENTS = new Set(["title", "foreground", "size"]);
  */
 const TURN_EVENTS = new Set(["turn", "status"]);
 
+/** hc events that start no terminal: the ones this PC has stay the ones last listed */
+const ROSTER_KEEPING_EVENTS = new Set([...PLACE_KEEPING_EVENTS, ...TURN_EVENTS, "labels", "doc", "heartbeat"]);
+/** Above this many terminals one `terminal.list` is asked rather than a `terminal.get` each. */
+const ROSTER_MAX = 64;
+
 /**
  * Where each pane of the latest read of the core is (its workspace and tab) and its turn (`revision`), for `pane.read`.
  * The card reads (apps/host/panes/card-waits.ts) read every working agent's screen every few seconds, and each read of the whole
@@ -269,6 +274,10 @@ export class PanePlaces {
   /** when an event last named each terminal */
   private readonly named = new Map<string, number>();
   private kept: { from: number; at: number; panes: Map<string, HerdrPane> } | null = null;
+  /** this PC's live terminals as last listed, kept only where the core lists other machines' as well (`roster`) */
+  private listed: { from: number; addresses: string[] } | null = null;
+  /** when a terminal may last have started */
+  private started = 0;
 
   constructor(private readonly recentMs: number | null) {}
 
@@ -300,11 +309,35 @@ export class PanePlaces {
     for (const [terminal, at] of this.named) if (at <= from) this.named.delete(terminal);
   }
 
+  /** `terminal.list` asked at `from` answered: `machines` are the other machines whose terminals it waited for */
+  listedAt(from: number, terminals: readonly { address: string; state: string }[], machines: number): void {
+    if (this.listed && from < this.listed.from) return;
+    const addresses = terminals.filter((terminal) => terminal.state === "live" && !onOtherMachine(terminal.address)).map((terminal) => terminal.address);
+    this.listed = machines > 0 && addresses.length <= ROSTER_MAX ? { from, addresses } : null;
+  }
+
+  /**
+   * This PC's live terminals, while hc's events would have told of a new one; undefined where they must be listed.
+   * `terminal.list` asks every machine the core added too, so it takes a round trip to the farthest (175 ms between
+   * two PCs an ocean apart, 0.2 ms for a `terminal.get` here), and no terminal of theirs is this PC's pane.
+   */
+  roster(): readonly string[] | undefined {
+    return this.listed && this.hearing > 0 && this.started <= this.listed.from ? this.listed.addresses : undefined;
+  }
+
+  /** a terminal may have started that no event told of yet: the next read lists them */
+  mayHaveStarted(): void {
+    this.anyCount++;
+    this.started = this.all = ++this.count;
+  }
+
   /** an event a subscription heard from hc */
   hear(event: HcEvent): void {
     this.anyCount++;
-    if (PLACE_KEEPING_EVENTS.has(event.type)) return;
+    // another machine's terminal is no pane here (snapshot.ts `onOtherMachine`)
+    if (PLACE_KEEPING_EVENTS.has(event.type) || (event.terminal !== undefined && onOtherMachine(event.terminal))) return;
     this.count++;
+    if (!ROSTER_KEEPING_EVENTS.has(event.type)) this.started = this.count;
     if (event.terminal !== undefined && TURN_EVENTS.has(event.type)) this.named.set(event.terminal, this.count);
     else this.all = this.count;
   }
@@ -312,8 +345,7 @@ export class PanePlaces {
   /** a subscription began hearing hc's events, once its stream was open, or stopped: no read begun before counts on it */
   hearingChanged(on: boolean): void {
     this.hearing += on ? 1 : -1;
-    this.anyCount++;
-    this.all = ++this.count;
+    this.mayHaveStarted();
   }
 
   /**
