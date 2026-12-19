@@ -27,6 +27,8 @@ const CALL_RE = /^[●⏺]\s+(?:[\w.:/-]+|\S.* \(MCP\))\(/;
 /** a collapsed group of tool calls, `Read 2 files (ctrl+o to expand)` */
 const COLLAPSED_RE = /\(ctrl\+o\s+to\s+expand\)/i;
 const RULE_RE = /^[─━]{8,}$/;
+/** the rule over a named session's input box, its name near the right end: `──────── my-session ─` */
+const NAMED_RULE_RE = /^─{2,}\s.*\s─+$/u;
 const START_RE = /^[●⏺]\s/;
 /** Claude's footer while a turn runs */
 const WORKING_RE = /\besc to interrupt\b/i;
@@ -51,10 +53,11 @@ export interface ClaudeScreenRead {
 /** What `screen` (Claude Code's visible rows, without colours) says about the reply it is drawing. */
 export function readClaudeScreen(screen: string): ClaudeScreenRead {
   const rows = screen.split(/\r?\n/u).map((row) => row.trimEnd());
-  // the input box: a rule with the `❯` prompt row right under it, the lowest one
+  // the input box: a rule, plain or carrying the session's name, with the `❯` prompt row right under it, the lowest one
   let box = -1;
   for (let index = rows.length - 2; index >= 0; index -= 1) {
-    if (RULE_RE.test(rows[index]!.trim()) && /^\s*❯/u.test(rows[index + 1]!)) { box = index; break; }
+    const rule = rows[index]!.trim();
+    if ((RULE_RE.test(rule) || NAMED_RULE_RE.test(rule)) && /^\s*❯/u.test(rows[index + 1]!)) { box = index; break; }
   }
   if (box < 0) return { working: false, reply: null };
   const working = rows.slice(box + 1).some((row) => WORKING_RE.test(row));

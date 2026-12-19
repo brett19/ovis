@@ -41,6 +41,13 @@ describe("readClaudeScreen", () => {
     expect(readClaudeScreen(text).reply).toBeNull();
   });
 
+  it("finds the input box of a named session, whose rule carries the name", () => {
+    const named = [`${"─".repeat(50)} my session ─`, ...BOX.slice(1)];
+    expect(readClaudeScreen([...PROMPT, "● Half an answer", "", EFFORT, ...named].join("\n"))).toEqual({
+      working: true, reply: { anchor: "Half an answer", lines: ["Half an answer"] },
+    });
+  });
+
   it("says when no turn runs", () => {
     expect(readClaudeScreen([...PROMPT, "● All done.", "", ...IDLE_BOX].join("\n"))).toEqual({ working: false, reply: null });
     expect(readClaudeScreen("no box here")).toEqual({ working: false, reply: null });
