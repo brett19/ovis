@@ -3684,6 +3684,77 @@ describe("reads of the core at once", () => {
   });
 });
 
+describe("a core that added other machines", () => {
+  it("reads this PC's terminals each by itself, and lists every machine's again only once one may have started", async () => {
+    let channel = 0;
+    const listed = [terminal("t1"), terminal("t2"), terminal("lab/t1")];
+    let machines: unknown[] = [{ name: "lab", id: "lab-id", state: "connected", version: "0.1.23" }];
+    const { socket, cores } = await setup(listed, {
+      "terminal.list": () => ({ terminals: [...listed], machines, hidden_finished: 0 }),
+      "terminal.get": (params) => {
+        const found = listed.find((entry) => entry.address === params["terminal"]);
+        if (!found) throw new Error("not found");
+        return found;
+      },
+      "events.subscribe": () => ({ channel: channel = cores.at(-1)!.channel(), seq: 1, terminals: [...listed, terminal("t9", { status: { app: "claude-code", state: "working" } })] }),
+    });
+    let heard: (() => void) | null = null;
+    const started = Promise.withResolvers<void>();
+    const subscription = subscribeEvents([{ type: "pane.agent_status_changed", pane_id: "t9" }], {
+      onEvent: () => heard?.(), onStarted: () => started.resolve(), onClose: () => {},
+    }, socket);
+    cleanups.push(() => subscription.close());
+    const core = cores[0]!;
+    const lists = () => core.calls.filter((call) => call.method === "terminal.list").length;
+    const shown = async () => (await sessionSnapshot(socket)).panes.map((pane) => [pane.pane_id, pane.revision]);
+    let seq = 1;
+    let state = "working";
+    const told = async (event: { type: string; terminal?: string; data?: Record<string, unknown> }) => {
+      const done = Promise.withResolvers<void>();
+      heard = done.resolve;
+      state = state === "working" ? "blocked" : "working";
+      for (const each of [event, { type: "status", terminal: "t9", data: { status: { app: "claude-code", state } } }]) core.notify(channel, "event", { seq: ++seq, ...each });
+      await done.promise;
+    };
+    await started.promise;
+
+    await sessionSnapshot(socket);
+    let before = lists();
+    // each read is of the terminal as it is now, whatever was listed before
+    listed[0] = terminal("t1", { turn: 4 });
+    expect(await shown()).toEqual([["t1", 4], ["t2", 0]]);
+    await told({ type: "created", terminal: "lab/t2" });
+    await told({ type: "labels", terminal: "t1", data: { labels: {} } });
+    expect(await shown()).toEqual([["t1", 4], ["t2", 0]]);
+    expect(lists() - before).toBe(0);
+
+    // started here: listed once, then read by itself too
+    listed.push(terminal("t3"));
+    await told({ type: "created", terminal: "t3" });
+    expect((await shown()).map(([id]) => id)).toEqual(["t1", "t2", "t3"]);
+    await shown();
+    expect(lists() - before).toBe(1);
+
+    // started, and asked for before its event came
+    listed.push(terminal("t4"));
+    before = lists();
+    expect((await paneGet("t4", socket)).pane_id).toBe("t4");
+    expect(lists() - before).toBe(1);
+
+    // one that ended without a word yet is left out, as a list leaves it out
+    listed[1] = terminal("t2", { state: "finished" });
+    expect((await shown()).map(([id]) => id)).toEqual(["t1", "t3", "t4"]);
+
+    // no other machine: one list is as quick, and is what is asked
+    machines = [];
+    await told({ type: "created", terminal: "t5" });
+    before = lists();
+    await shown();
+    await shown();
+    expect(lists() - before).toBe(2);
+  });
+});
+
 describe("a pane's screen read", () => {
   const block = (id: string, address: string) => ({ type: "block", id, content: { terminal: address } });
   const tab = (id: string, ...addresses: string[]) => ({ id, name: "", root: { type: "row", id: `${id}r`, children: addresses.map((address) => block(`${id}${address}`, address)) } });
