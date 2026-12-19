@@ -28,6 +28,13 @@ export class ConversationRefresh {
   private soonDue: { from: number; ms: number } | null = null;
   private readonly pages: (() => Promise<void>)[] = [];
   private readonly waiters: (() => void)[] = [];
+  /** when the oldest change notice no finished read has answered yet arrived (performance.now()), or null */
+  private unanswered: number | null = null;
+  /** the oldest notice that came while a read was running: that read may have started before the change */
+  private duringRead: number | null = null;
+  /** the running read could not read the conversation (readFailed): it answers no notice */
+  private failedRead = false;
+  private readonly unansweredListeners = new Set<(since: number | null) => void>();
 
   setRead(read: (signal: AbortSignal) => Promise<void>): void {
     this.scope?.abort();
@@ -40,6 +47,7 @@ export class ConversationRefresh {
     this.soonMs = null;
     this.soonDue = null;
     this.read = read;
+    this.answered(null);
     for (const done of this.waiters.splice(0)) done();
   }
 
@@ -115,7 +123,11 @@ export class ConversationRefresh {
   }
 
   invalidate(): void {
-    if (this.read === null || this.invalidated) return;
+    if (this.read === null) return;
+    const now = performance.now();
+    if (this.running) this.duringRead ??= now;
+    if (this.unanswered === null) this.answered(now);
+    if (this.invalidated) return;
     this.invalidated = true;
     this.clearTimer();
     void this.drain();
@@ -145,7 +157,30 @@ export class ConversationRefresh {
     this.clearTimer();
     this.scope?.abort();
     this.scope = null;
+    this.answered(null);
     for (const done of this.waiters.splice(0)) done();
+  }
+
+  /**
+   * Hears when the conversation is known to have changed on the PC but no read since has come back (`since`, on
+   * performance.now()'s clock), and when one has (null): told at once of the current state.
+   */
+  onUnanswered(listener: (since: number | null) => void): () => void {
+    this.unansweredListeners.add(listener);
+    listener(this.unanswered);
+    return () => { this.unansweredListeners.delete(listener); };
+  }
+
+  /** the running read could not read the conversation: the notices it would have answered still wait */
+  readFailed(): void {
+    this.failedRead = true;
+  }
+
+  private answered(since: number | null): void {
+    if (since === null) this.duringRead = null;
+    if (this.unanswered === since) return;
+    this.unanswered = since;
+    for (const listener of this.unansweredListeners) listener(since);
   }
 
   private backstop(): number {
@@ -194,8 +229,16 @@ export class ConversationRefresh {
         const waiters = this.waiters.splice(0);
         this.soonMs = null;
         this.soonDue = null;
+        this.duringRead = null;
+        this.failedRead = false;
         try { await this.read(current.signal); }
         finally {
+          // a finished read answers every notice that came before it started; one that came during it may not be
+          if (!current.signal.aborted && !this.failedRead && this.read !== null) {
+            const next = this.duringRead;
+            this.duringRead = null;
+            this.answered(next);
+          }
           scope.removeEventListener("abort", end);
           if (this.current === current) this.current = null;
           if (current.signal.aborted && !scope.aborted) this.waiters.unshift(...waiters);
