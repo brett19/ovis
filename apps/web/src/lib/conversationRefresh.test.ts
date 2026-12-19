@@ -338,6 +338,28 @@ describe("ConversationRefresh's unanswered change notices", () => {
     refresh.stop();
   });
 
+  it("keeps waiting through a read that could not read the conversation", async () => {
+    installClock();
+    const refresh = new ConversationRefresh();
+    let fail = true;
+    const reads: (() => void)[] = [];
+    refresh.setRead(() => new Promise<void>((done) => reads.push(() => { if (fail) refresh.readFailed(); done(); })));
+    const heard: (number | null)[] = [];
+    refresh.onUnanswered((since) => heard.push(since));
+    refresh.invalidate();
+    await flushMicrotasks();
+    reads.shift()!();
+    await flushMicrotasks();
+    expect(heard).toEqual([null, 0]);
+    fail = false;
+    refresh.refresh();
+    await flushMicrotasks();
+    reads.shift()!();
+    await flushMicrotasks();
+    expect(heard).toEqual([null, 0, null]);
+    refresh.stop();
+  });
+
   it("forgets what it waited on when the pane's reads are replaced or stopped", async () => {
     installClock();
     const refresh = new ConversationRefresh();

@@ -28,6 +28,8 @@ export class ConversationRefresh {
   private unanswered: number | null = null;
   /** the oldest notice that came while a read was running: that read may have started before the change */
   private duringRead: number | null = null;
+  /** the running read could not read the conversation (readFailed): it answers no notice */
+  private failedRead = false;
   private readonly unansweredListeners = new Set<(since: number | null) => void>();
 
   setRead(read: (signal: AbortSignal) => Promise<void>): void {
@@ -151,6 +153,11 @@ export class ConversationRefresh {
     return () => { this.unansweredListeners.delete(listener); };
   }
 
+  /** the running read could not read the conversation: the notices it would have answered still wait */
+  readFailed(): void {
+    this.failedRead = true;
+  }
+
   private answered(since: number | null): void {
     if (since === null) this.duringRead = null;
     if (this.unanswered === since) return;
@@ -193,10 +200,11 @@ export class ConversationRefresh {
         this.current = current;
         const waiters = this.waiters.splice(0);
         this.duringRead = null;
+        this.failedRead = false;
         try { await this.read(current.signal); }
         finally {
           // a finished read answers every notice that came before it started; one that came during it may not be
-          if (!current.signal.aborted && this.read !== null) {
+          if (!current.signal.aborted && !this.failedRead && this.read !== null) {
             const next = this.duringRead;
             this.duringRead = null;
             this.answered(next);

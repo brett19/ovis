@@ -204,6 +204,7 @@ export function useConversationReads({
         setReadPresentation(proved ? readKey : undefined);
       } catch (cause) {
         if (cancelled || generation !== olderGeneration.current || (cause instanceof DOMException && cause.name === "AbortError")) return;
+        conversationRefresh.readFailed();
         newestFailed.current = true;
         setStale(false);
         setLoaded(true);
