@@ -122,6 +122,7 @@ export const CHAT_ZH: Record<string, string> = {
   "Couldn't load the conversation": "无法加载对话",
   "Couldn't load the terminal output": "无法加载终端输出",
   "Jump to latest": "跳转到最新",
+  "Jump to your last message": "跳转到我的最后一条消息",
   "Open image": "打开图片",
   "Pictures from this work": "此次工作得到的图片",
   "All {count} pictures": "查看全部 {count} 张图片",
