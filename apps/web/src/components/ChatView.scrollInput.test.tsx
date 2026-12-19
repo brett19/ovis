@@ -1641,3 +1641,52 @@ test("reading up to near the start of the loaded turns asks for the page before 
 
   expect((await asked).searchParams.get("before")).toBe("c1");
 });
+
+test("a reader away from the end goes back to the last message they sent", async () => {
+  const measureAll = (height: number) => {
+    const targets = new Set([...observers].flatMap((observer) => [...observer.targets]));
+    for (const row of page.container.querySelectorAll<HTMLElement>("[data-chat-row]")) {
+      let target = row.parentElement;
+      while (target !== null && target !== box() && !targets.has(target)) target = target.parentElement;
+      if (target && target !== box()) resize(target, height);
+    }
+  };
+  jest.useFakeTimers({ doNotFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
+  await loadChatTimeline();
+  // the last message sent, then a peer's note (not this person's) and the answer under it
+  const turns = [
+    ...Array.from({ length: 6 }, (_, n) => [
+      { role: "user", parts: [{ kind: "text", text: `Question ${n}` }] },
+      { role: "assistant", parts: [{ kind: "text", text: `Answer ${n}` }] },
+    ]).flat(),
+    { role: "user", parts: [{ kind: "notice", text: "done", source: "peer:t7 review" }] },
+    { role: "assistant", parts: [{ kind: "text", text: "Noted" }] },
+  ];
+  fetchSpy.mockImplementation(Object.assign(async () => Response.json({ source: "grok-transcript", turns }), { preconnect: globalThis.fetch.preconnect }));
+  scroller.scrollHeight = 14 * 120 + 2000;
+  scroller.scrollTop = scroller.scrollHeight;
+  await page.render(createElement(SettingsProvider, null, createElement(ChatView, {
+    paneId: "last-sent-jump", refreshKey: 0, connected: true, ended: false, agent: null, agentStatus: "idle",
+  })));
+  await act(async () => { resize(box(), scroller.clientHeight); measureAll(120); });
+  await act(async () => { scroll(); });
+  await runFrames();
+  const lastSent = () => page.container.querySelectorAll<HTMLButtonElement>('[aria-label="Jump to your last message"]');
+  expect(lastSent()).toHaveLength(0);
+  await act(async () => {
+    box().dispatchEvent(new page.window.WheelEvent("wheel", { deltaY: -300, bubbles: true }) as unknown as Event);
+    scroller.scrollTop -= 300;
+    scroll();
+  });
+  await runFrames();
+  await act(async () => { jest.runOnlyPendingTimers(); });
+  expect(jumps()).toHaveLength(1);
+  expect(lastSent()).toHaveLength(1);
+  Object.defineProperty(page.window.HTMLElement.prototype, "scrollTo", { configurable: true, value(this: HTMLElement, options: ScrollToOptions) {
+    if (this.classList.contains("chat-view") && options.top !== undefined) this.scrollTop = options.top;
+  } });
+  await act(async () => { lastSent()[0]!.click(); jest.runOnlyPendingTimers(); });
+  await runFrames();
+  // "Question 5" is row 10: its top, not the peer's note two rows below it
+  expect(scroller.scrollTop).toBe(10 * 120);
+});

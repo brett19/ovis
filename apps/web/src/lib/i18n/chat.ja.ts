@@ -120,6 +120,7 @@ export const CHAT_JA: Record<string, string> = {
   "Couldn't load the conversation": "会話を読み込めませんでした",
   "Couldn't load the terminal output": "ターミナル出力を読み込めませんでした",
   "Jump to latest": "最新に移動",
+  "Jump to your last message": "自分の最後のメッセージに移動",
   "Open image": "画像を開く",
   "Pictures from this work": "この作業で得た画像",
   "All {count} pictures": "{count} 枚の画像をすべて表示",

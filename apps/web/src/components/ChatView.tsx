@@ -3,7 +3,7 @@ import { isAgentAtRest, isAgentBusy } from "../../../../packages/protocol/agent-
 import { layoutScroll } from "../lib/layoutScroll.ts";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ArrowDown, CornerDownRight, History } from "lucide-react";
+import { ArrowDown, CornerDownRight, History, MessageSquareReply } from "lucide-react";
 
 import "./ChatView.css";
 // the timeline's styles stay in the entry: its chunk loads apart (chatTimelineLoader.ts), but
@@ -20,6 +20,7 @@ import { ElapsedBadge, PendingWorkHead, ChatPaneContext, ChatHistoryContext, Ima
 import { type OutcomeActions, OutcomeRow, Turn, userText } from "./ChatTurn.tsx";
 import { useChatTimeline } from "./chatTimelineLoader.ts";
 import { ChatMinimap } from "./ChatMinimap.tsx";
+import { minimapTurnRows } from "../lib/chatMinimap.ts";
 import type { LegendListRef } from "@legendapp/list/react";
 import { answerBeforeWaitingCopy, createChatRowSlots, nextChatRowSlotKey, type ChatRowScope } from "../lib/chatRows.ts";
 import { mergeLiveStreamTail, type ConversationDeltaFrame, type LiveStreamOverlay } from "../lib/conversationStream.ts";
@@ -1003,9 +1004,14 @@ export const ChatView = memo(function ChatView({ paneId, presentationKey, finish
     renderRow={renderTurn}
   />, [ChatTimeline, listRows, rowPositions, timelineScope, state.conversationSource, rowMemories, header, footer, logLabel,
     onTimelineScroll, followed, readOpened, renderTurn]);
-  const jumpBase = "btn chat-new-messages chat-virtual-jump bg-surface-overlay border-border-hairline-active hover-fine:hover:enabled:border-border-strong z-[var(--z-popover)] bottom-[calc(var(--space-2)+var(--composer-over,0px))] left-1/2 min-h-[var(--control-h)] -translate-x-1/2 shadow-menu [&_svg]:w-[var(--icon-size)] [&_svg]:h-[var(--icon-size)] [@media(pointer:coarse)]:touch-manipulation";
-  const jump = newMessages ? <button type="button" className={jumpBase} onClick={() => scrollToBottom("reader")}>{t("New messages")} <ArrowDown aria-hidden="true" /></button>
-    : away && <button type="button" className={`${jumpBase} is-icon w-[var(--control-h)] p-0 justify-center rounded-pill [@media(pointer:coarse)]:w-[var(--touch-target)] [@media(pointer:coarse)]:min-h-[var(--touch-target)]`} aria-label={t("Jump to latest")} title={t("Jump to latest")} onClick={() => scrollToBottom("reader")}><ArrowDown aria-hidden="true" /></button>;
+  // the message this person last sent: a reader away from the end goes back to read the answer from its start
+  const lastSent = useMemo(() => state.source === "conversation" ? minimapTurnRows(listRows).at(-1) ?? null : null, [state.source, listRows]);
+  const jumpBase = "btn chat-new-messages bg-surface-overlay border-border-hairline-active hover-fine:hover:enabled:border-border-strong min-h-[var(--control-h)] shadow-menu [&_svg]:w-[var(--icon-size)] [&_svg]:h-[var(--icon-size)] [@media(pointer:coarse)]:touch-manipulation";
+  const jumpIcon = `${jumpBase} is-icon w-[var(--control-h)] p-0 justify-center rounded-pill [@media(pointer:coarse)]:w-[var(--touch-target)] [@media(pointer:coarse)]:min-h-[var(--touch-target)]`;
+  const toLatest = newMessages ? <button type="button" className={jumpBase} onClick={() => scrollToBottom("reader")}>{t("New messages")} <ArrowDown aria-hidden="true" /></button>
+    : away && <button type="button" className={jumpIcon} aria-label={t("Jump to latest")} title={t("Jump to latest")} onClick={() => scrollToBottom("reader")}><ArrowDown aria-hidden="true" /></button>;
+  const toSent = (newMessages || away) && lastSent !== null && <button type="button" className={jumpIcon} aria-label={t("Jump to your last message")} title={t("Jump to your last message")} onClick={() => jumpToTurn(lastSent)}><MessageSquareReply aria-hidden="true" /></button>;
+  const jump = (toLatest || toSent) && <div className="chat-virtual-jump z-[var(--z-popover)] bottom-[calc(var(--space-2)+var(--composer-over,0px))] left-1/2 -translate-x-1/2 flex items-center gap-[var(--space-2)]">{toSent}{toLatest}</div>;
   return <ChatMarkdownImages paneId={paneId} cwd={cwd} connected={connected} onOpen={openMarkdownImage}><FileNameLookupContext.Provider value={fileNames}><ChatPaneContext.Provider value={paneId}><AsksOnContext.Provider value={asksOn}><ChatHistoryContext.Provider value={historyId ?? ""}><ImageViewerContext.Provider value={openViewer}><ToolPathRootContext.Provider value={toolPathRoot(cwd)}>
     {/* a reader away from the end has not seen the answer a finish lands there: presented only at the end */}
     <div className="chat-frame" data-pane-content={active && visible && !covered && connected && !ended && loaded && error === null && !away && !newMessages
