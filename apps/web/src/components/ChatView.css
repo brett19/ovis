@@ -158,6 +158,7 @@
 }
 
 .chat-inline-error { color: var(--status-blocked); }
+.chat-updating.is-delayed { color: var(--status-blocked); }
 
 /* --- Markdown prose typography, image slots, tables, and chat style presets --- */
 
