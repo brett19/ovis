@@ -4,7 +4,7 @@
  * components/ChatMinimap.tsx, components/ImageLightbox.tsx, components/BackgroundTasks.tsx,
  * components/BackgroundAgentDetail.tsx, components/Artifacts.tsx, components/OmpBtw.tsx, components/MarkdownLinkMenu.tsx,
  * lib/workBlocks.ts (with CATEGORY_LABEL), lib/toolVerbs.ts (with VERB_LABEL), lib/outcomeChip.ts,
- * lib/chatTimestamp.ts, lib/chatReadDeadline.ts, components/ConversationSearch.tsx.
+ * lib/chatTimestamp.ts, lib/chatReadDeadline.ts, components/ConversationSearch.tsx, components/ChatUpdating.tsx.
  * Register and fixed terms follow ../i18n.ko.ts; a key another feature also uses goes there.
  */
 export const CHAT_KO: Record<string, string> = {
@@ -38,6 +38,8 @@ export const CHAT_KO: Record<string, string> = {
   "herdr has not said which folder this pane is in, so Ovis can't find its conversation. Use the terminal.": "herdr가 이 창의 폴더를 알려주지 않아 Ovis가 대화를 찾을 수 없습니다. 터미널을 쓰세요.",
   "Chat read timed out.": "대화 읽기 시간이 초과되었습니다.",
   "Thinking…": "생각 중…",
+  "Updating conversation…": "대화 업데이트 중…",
+  "Conversation update delayed · {time}": "대화 업데이트 지연 · {time}",
   "Grok chat is unavailable. Open Terminal to see activity and tool calls.": "Grok 채팅을 사용할 수 없습니다. 터미널을 열어 작업 상태와 도구 호출을 확인하세요.",
   "Message from another session: {name}": "다른 세션에서 온 메시지: {name}",
   "Message from another session": "다른 세션에서 온 메시지",

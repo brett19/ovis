@@ -4,7 +4,7 @@
  * components/ChatMinimap.tsx, components/ImageLightbox.tsx, components/BackgroundTasks.tsx,
  * components/BackgroundAgentDetail.tsx, components/Artifacts.tsx, components/OmpBtw.tsx, components/MarkdownLinkMenu.tsx,
  * lib/workBlocks.ts (with CATEGORY_LABEL), lib/toolVerbs.ts (with VERB_LABEL), lib/outcomeChip.ts,
- * lib/chatTimestamp.ts, lib/chatReadDeadline.ts, components/ConversationSearch.tsx.
+ * lib/chatTimestamp.ts, lib/chatReadDeadline.ts, components/ConversationSearch.tsx, components/ChatUpdating.tsx.
  * Register and fixed terms follow ../i18n.ja.ts; a key another feature also uses goes there.
  */
 export const CHAT_JA: Record<string, string> = {
@@ -38,6 +38,8 @@ export const CHAT_JA: Record<string, string> = {
   "herdr has not said which folder this pane is in, so Ovis can't find its conversation. Use the terminal.": "herdr がこのペインのフォルダーを伝えていないため、Ovis は会話を見つけられません。ターミナルを使ってください。",
   "Chat read timed out.": "会話の読み込みがタイムアウトしました。",
   "Thinking…": "思考中…",
+  "Updating conversation…": "会話を更新中…",
+  "Conversation update delayed · {time}": "会話の更新が遅れています · {time}",
   "Grok chat is unavailable. Open Terminal to see activity and tool calls.": "Grokのチャットを利用できません。ターミナルを開いて動作状況とツール呼び出しを確認してください。",
   "Message from another session: {name}": "別のセッションからのメッセージ: {name}",
   "Message from another session": "別のセッションからのメッセージ",

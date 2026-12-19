@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
-import { ConversationRefresh } from "./conversationRefresh.ts";
+import { ConversationRefresh, INVALIDATION_MS } from "./conversationRefresh.ts";
 import { ReadPendingRun } from "./readPending.ts";
 import { stubGlobals } from "./test-helpers.ts";
 
@@ -40,6 +40,10 @@ async function advanceTo(at: number) {
     await Promise.resolve(); // a delayed answer resumes the reader before drain can schedule another read
   }
   now = at;
+}
+
+async function flushMicrotasks(): Promise<void> {
+  for (let i = 0; i < 20; i += 1) await Promise.resolve();
 }
 
 async function reader({ pushes = true, live = false, soon = false } = {}) {
@@ -188,5 +192,118 @@ describe("ConversationRefresh retries", () => {
     const { reads, alarmAt } = await pendingRun(true, 11_000, [], 3_000);
     expect(reads).toEqual([0, 4_000, 8_000]);
     expect(alarmAt).toBe(11_000);
+  });
+});
+
+describe("ConversationRefresh's unanswered change notices", () => {
+  it("tells when a notice waits for a read and when a read that started after it comes back", async () => {
+    installClock();
+    const refresh = new ConversationRefresh();
+    refresh.setPushes(true);
+    const reads: (() => void)[] = [];
+    refresh.setRead(() => new Promise<void>((done) => reads.push(done)));
+    const heard: (number | null)[] = [];
+    const unsubscribe = refresh.onUnanswered((since) => heard.push(since));
+    expect(heard).toEqual([null]);
+
+    // a read already running when the notice comes may have read the conversation before it changed
+    refresh.refresh();
+    await advanceTo(0);
+    await flushMicrotasks();
+    expect(reads).toHaveLength(1);
+    await advanceTo(100);
+    refresh.invalidate();
+    expect(heard).toEqual([null, 100]);
+    reads.shift()!();
+    await flushMicrotasks();
+    // from here it waits for the next read, which the cadence starts a second after the last one
+    expect(heard).toEqual([null, 100, INVALIDATION_MS]);
+
+    // the read after it answers it
+    await advanceTo(INVALIDATION_MS);
+    await flushMicrotasks();
+    expect(reads).toHaveLength(1);
+    reads.shift()!();
+    await flushMicrotasks();
+    expect(heard).toEqual([null, 100, INVALIDATION_MS, null]);
+
+    unsubscribe();
+    refresh.stop();
+  });
+
+  it("counts no wait a notice only spends on the cadence, though notices keep coming", async () => {
+    installClock();
+    const refresh = new ConversationRefresh();
+    refresh.setPushes(true);
+    refresh.setRead(async () => {});
+    let since: number | null = null;
+    refresh.onUnanswered((at) => { since = at; });
+    await refresh.refreshed();
+    let longest = 0;
+    // a busy agent's transcript: a change every 300 ms, against reads at most one a second
+    for (let at = 100; at <= 10_000; at += 100) {
+      await advanceTo(at);
+      await flushMicrotasks();
+      if (at % 300 === 100) refresh.invalidate();
+      if (since !== null) longest = Math.max(longest, at - since);
+    }
+    expect(longest).toBeLessThan(600);
+    refresh.stop();
+  });
+
+  it("counts the wait of a read that is slow to come back", async () => {
+    installClock();
+    const refresh = new ConversationRefresh();
+    refresh.setPushes(true);
+    const reads: (() => void)[] = [];
+    refresh.setRead(() => new Promise<void>((done) => reads.push(done)));
+    let since: number | null = null;
+    refresh.onUnanswered((at) => { since = at; });
+    await advanceTo(2_000);
+    refresh.invalidate();
+    await flushMicrotasks();
+    expect(reads).toHaveLength(1);
+    // the read the notice started is still out 3 s later: the Chat is behind
+    await advanceTo(5_000);
+    expect(since).toBe(2_000);
+    reads.shift()!();
+    await flushMicrotasks();
+    expect(since).toBeNull();
+    refresh.stop();
+  });
+
+  it("keeps waiting through a read that could not read the conversation", async () => {
+    installClock();
+    const refresh = new ConversationRefresh();
+    let fail = true;
+    const reads: (() => void)[] = [];
+    refresh.setRead(() => new Promise<void>((done) => reads.push(() => { if (fail) refresh.readFailed(); done(); })));
+    const heard: (number | null)[] = [];
+    refresh.onUnanswered((since) => heard.push(since));
+    refresh.invalidate();
+    await flushMicrotasks();
+    reads.shift()!();
+    await flushMicrotasks();
+    expect(heard).toEqual([null, 0]);
+    fail = false;
+    refresh.refresh();
+    await flushMicrotasks();
+    reads.shift()!();
+    await flushMicrotasks();
+    expect(heard).toEqual([null, 0, null]);
+    refresh.stop();
+  });
+
+  it("forgets what it waited on when the pane's reads are replaced or stopped", async () => {
+    installClock();
+    const refresh = new ConversationRefresh();
+    refresh.setRead(() => new Promise<void>(() => {}));
+    const heard: (number | null)[] = [];
+    refresh.onUnanswered((since) => heard.push(since));
+    refresh.invalidate();
+    refresh.setRead(() => new Promise<void>(() => {}));
+    refresh.invalidate();
+    refresh.stop();
+    expect(heard).toEqual([null, 0, null, 0, null]);
   });
 });

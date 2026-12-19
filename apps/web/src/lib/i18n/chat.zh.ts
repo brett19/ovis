@@ -4,7 +4,7 @@
  * components/ChatMinimap.tsx, components/ImageLightbox.tsx, components/BackgroundTasks.tsx,
  * components/BackgroundAgentDetail.tsx, components/Artifacts.tsx, components/OmpBtw.tsx, components/MarkdownLinkMenu.tsx,
  * lib/workBlocks.ts (with CATEGORY_LABEL), lib/toolVerbs.ts (with VERB_LABEL), lib/outcomeChip.ts,
- * lib/chatTimestamp.ts, lib/chatReadDeadline.ts, components/ConversationSearch.tsx.
+ * lib/chatTimestamp.ts, lib/chatReadDeadline.ts, components/ConversationSearch.tsx, components/ChatUpdating.tsx.
  * Register and fixed terms follow ../i18n.zh.ts; a key another feature also uses goes there.
  */
 export const CHAT_ZH: Record<string, string> = {
@@ -38,6 +38,8 @@ export const CHAT_ZH: Record<string, string> = {
   "herdr has not said which folder this pane is in, so Ovis can't find its conversation. Use the terminal.": "herdr 没有告知此窗格所在的文件夹，因此 Ovis 找不到它的对话。请使用终端。",
   "Chat read timed out.": "读取对话超时。",
   "Thinking…": "思考中…",
+  "Updating conversation…": "正在更新对话…",
+  "Conversation update delayed · {time}": "对话更新延迟 · {time}",
   "Grok chat is unavailable. Open Terminal to see activity and tool calls.": "Grok 聊天暂不可用。请打开终端查看运行状态和工具调用。",
   "Message from another session: {name}": "来自另一个会话的消息：{name}",
   "Message from another session": "来自另一个会话的消息",
