@@ -227,6 +227,7 @@ export function useConversationReads({
         setReadPresentation(proved ? readKey : undefined);
       } catch (cause) {
         if (cancelled || generation !== olderGeneration.current || (cause instanceof DOMException && cause.name === "AbortError")) return;
+        conversationRefresh.readFailed();
         // a read the server asked to repeat counts in its own run (readPending), never in failures; one begun before
         // the run ended (another session, Try again) counts nothing, as a newer read is due
         const pending = readPendingAnswer(cause) ? readPending.failed(performance.now(), pendingEpoch) : undefined;

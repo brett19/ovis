@@ -497,3 +497,72 @@ describe("ConversationRefresh: reads the server asks to repeat soon", () => {
     expect(alarmAt).toBe(11_000);
   });
 });
+
+describe("ConversationRefresh's unanswered change notices", () => {
+  it("tells when a notice waits for a read and when a read that started after it comes back", async () => {
+    const clock = installClock();
+    const refresh = new ConversationRefresh();
+    refresh.setPushes(true);
+    const reads: (() => void)[] = [];
+    refresh.setRead(() => new Promise<void>((done) => reads.push(done)));
+    const heard: (number | null)[] = [];
+    const unsubscribe = refresh.onUnanswered((since) => heard.push(since));
+    expect(heard).toEqual([null]);
+
+    // a read already running when the notice comes may have read the conversation before it changed
+    refresh.refresh();
+    await flushMicrotasks();
+    clock.advance(100);
+    refresh.invalidate();
+    expect(heard).toEqual([null, 100]);
+    reads.shift()!();
+    await flushMicrotasks();
+    expect(heard).toEqual([null, 100]);
+
+    // the read after it answers it
+    clock.advance(INVALIDATION_MS);
+    await flushMicrotasks();
+    expect(reads).toHaveLength(1);
+    reads.shift()!();
+    await flushMicrotasks();
+    expect(heard).toEqual([null, 100, null]);
+
+    unsubscribe();
+    refresh.stop();
+  });
+
+  it("keeps waiting through a read that could not read the conversation", async () => {
+    installClock();
+    const refresh = new ConversationRefresh();
+    let fail = true;
+    const reads: (() => void)[] = [];
+    refresh.setRead(() => new Promise<void>((done) => reads.push(() => { if (fail) refresh.readFailed(); done(); })));
+    const heard: (number | null)[] = [];
+    refresh.onUnanswered((since) => heard.push(since));
+    refresh.invalidate();
+    await flushMicrotasks();
+    reads.shift()!();
+    await flushMicrotasks();
+    expect(heard).toEqual([null, 0]);
+    fail = false;
+    refresh.refresh();
+    await flushMicrotasks();
+    reads.shift()!();
+    await flushMicrotasks();
+    expect(heard).toEqual([null, 0, null]);
+    refresh.stop();
+  });
+
+  it("forgets what it waited on when the pane's reads are replaced or stopped", async () => {
+    installClock();
+    const refresh = new ConversationRefresh();
+    refresh.setRead(() => new Promise<void>(() => {}));
+    const heard: (number | null)[] = [];
+    refresh.onUnanswered((since) => heard.push(since));
+    refresh.invalidate();
+    refresh.setRead(() => new Promise<void>(() => {}));
+    refresh.invalidate();
+    refresh.stop();
+    expect(heard).toEqual([null, 0, null, 0, null]);
+  });
+});

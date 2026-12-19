@@ -67,6 +67,7 @@ import type { ConversationSearchMatch } from "../../../../packages/protocol/conv
 import type { AgentStatus, CommandOutcome, ConversationMetadata, ConversationResponse, ConversationTurn, InteractivePrompt, PendingMessage } from "../../../../packages/protocol/protocol.ts";
 import { chatIsBlank, type ChatRead } from "../lib/greeting.ts";
 import { useT } from "../lib/i18n.ts";
+import { ChatUpdating } from "./ChatUpdating.tsx";
 import { type UserFailure } from "../lib/userError.ts";
 import { useAnnouncedText } from "../lib/useAnnouncedText.ts";
 import { replyCommentsKey } from "../lib/replyComments.ts";
@@ -911,6 +912,7 @@ export const ChatView = memo(function ChatView({ paneId, presentationKey, finish
       {error !== null && !waiting && (errorStatus === 401
         ? <p className="chat-inline-state chat-inline-error" role="alert">{t("locked — the token gate is asking again")}</p>
         : <FailureLine action={t("Couldn't load the conversation")} failure={error} onRetry={retryRead} />)}
+      {loaded && !stale && error === null && connected && <ChatUpdating refresh={conversationRefresh} />}
       {stale && error === null && <p className="chat-inline-state" role="status">{t("Updates paused — waiting for the agent's next activity")}</p>}
       {loaded && error === null && agent === "grok" && state.source !== "conversation" && state.unavailable === undefined && <p className="chat-inline-state" role="status">{t("Grok chat is unavailable. Open Terminal to see activity and tool calls.")}</p>}
       {loaded && error === null && agent === "agy" && state.source !== "conversation" && state.unavailable === undefined && <p className="chat-inline-state" role="status">{t("Antigravity chat is unavailable. Open Terminal to see activity and tool calls.")}</p>}
@@ -935,7 +937,7 @@ export const ChatView = memo(function ChatView({ paneId, presentationKey, finish
   </>, [paneId, waitWords, sentWaiting, state.source, state.unavailable, waitKey, agent, workStatus, openTerminal, error,
     waiting, errorStatus, retryRead, loaded, stale, showActivity, activity, workBlockLive, activityClass,
     activityReserved, answerOnlyLive, showBackgroundWait, empty, prompt, greeted, blank,
-    ended, agentSessionLastSeen, agentSession, state.openCodeSession, interactive, watching, t]);
+    ended, agentSessionLastSeen, agentSession, state.openCodeSession, interactive, watching, connected, conversationRefresh, t]);
   const transcript = useMemo(() => ChatTimeline === null ? null : <ChatTimeline
     rows={listRows}
     positions={rowPositions}
