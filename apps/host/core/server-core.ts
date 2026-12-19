@@ -66,7 +66,10 @@ export function createCore({ options, shellAgents, devices, preferences, usage, 
 }) {
   const sidecar = typeof options.sidecar === "function" ? options.sidecar() : options.sidecar ?? (options.terminalAttach === undefined ? sidecarAvailable() : options.terminalAttach !== false);
   const sessions = new SessionManager(options.herdrIdentity);
-  const agents = new AgentController(options, sessions, shellAgents);
+  // "Send queued messages automatically" hands a follow-up to the agent's own queue (#6841); the PC decides it for an app
+  // too old to ask, as the shared setting holds it
+  const nativeQueue = () => preferences.get().settings["autoSendQueued"] !== false;
+  const agents = new AgentController({ ...options, nativeQueue }, sessions, shellAgents);
   const { terminalAttach, terminalAttachKnown } = sessions.attachSupport(options.terminalAttach, sidecar);
   const retryFor = options.attachRetryForMs ?? ATTACH_RETRY_FOR_MS;
   const heldRetry = options.attachHeldRetryMs ?? ATTACH_HELD_RETRY_MS;

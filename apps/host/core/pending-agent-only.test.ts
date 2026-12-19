@@ -20,6 +20,10 @@ afterEach(() => mock.restore());
 const COLLAPSED = "• WAITING\n• Queued follow-up inputs\n  ? 2 questions · 8s\n    alt+↑ to answer\n› Ask Codex to do anything\n  gpt-6.1 default · /workspace\n";
 type Frame = { type: string; [key: string]: unknown };
 
+/** the PC's "Send queued messages automatically", for a queued follow-up that names no queue_agent */
+let nativeQueue = false;
+afterEach(() => { nativeQueue = false; });
+
 function delivery(foreground: { pid: number; name: string; argv0?: string; argv?: string[] }, status: string, afterPaste?: string, agent = "codex", currentLifetime: () => string | undefined = () => "test") {
   const writes: string[] = [], frames: Frame[] = [], submitted: string[] = [], submissions: Record<string, unknown>[] = [];
   let screen = "› Ask Codex to do anything\n";
@@ -46,7 +50,7 @@ function delivery(foreground: { pid: number; name: string; argv0?: string; argv?
   let tail: Promise<unknown> = Promise.resolve();
   const serialize = <T,>(_pane: string, run: () => T | Promise<T>): Promise<T> => { const next = tail.catch(() => {}).then(run); tail = next; return next; };
   const pending = createPendingDelivery({
-    options: { submitDelayMs: 0, currentLifetime }, clients: new Set([owner]), attachments: new Map(), sight: (() => ({ facts: () => facts, write: () => {} })), serialize,
+    options: { submitDelayMs: 0, currentLifetime, nativeQueue: () => nativeQueue }, clients: new Set([owner]), attachments: new Map(), sight: (() => ({ facts: () => facts, write: () => {} })), serialize,
     lastTyped: new Map(), submitText: async (_pane: string, text: string, ...rest: unknown[]) => { submitted.push(text); submissions.push(rest[4] as Record<string, unknown>); hooks.submitText?.(); }, authorizeSocket: () => {},
     clientSnapshot: async () => ({ panes: [{ ...pane }] }), omo: { sessionOf: () => null }, SUBMIT_DEADLINE_MS: 1000, SUBMIT_DELAY_MS: 0, TYPED_SETTLE_MS: 0,
   } as unknown as Parameters<typeof createPendingDelivery>[0]);
@@ -228,6 +232,20 @@ it("uses Tab for the current Gemini prompt and waits on an autocomplete", async 
   await d.submit(2, "queue", "look at @file", { queue_agent: "gemini" });
   expect(d.result("submit-result", 2)).toMatchObject({ ok: true, pending: { state: "queued" } });
   expect(d.writes).toEqual([nativePaste, "Tab"]);
+});
+
+it("hands an older app's queued follow-up to the agent's queue when the PC sends queued messages automatically", async () => {
+  const screen = " ⠙ Thinking... (esc to cancel, 1s)\n Shift+Tab to accept edits\n >   Type your message or @path/to/file\n workspace (/directory)   sandbox  /model\n /tmp   no sandbox  gemini-2.5-flash";
+  const off = delivery({ pid: 41001, name: "gemini" }, "working", undefined, "gemini");
+  off.screen(screen);
+  await off.submit(1, "queue", "follow up");
+  expect(off.writes).toEqual([]);
+  expect(off.result("submit-result", 1)).toMatchObject({ ok: true, pending: { state: "queued" } });
+  nativeQueue = true;
+  const on = delivery({ pid: 41001, name: "gemini" }, "working", undefined, "gemini");
+  on.screen(screen);
+  await on.submit(1, "queue", "follow up");
+  expect(on.writes).toEqual([nativePaste, "Tab"]);
 });
 
 it("withholds a queue shortcut if work starts after pasting into an unrecognized idle editor", async () => {

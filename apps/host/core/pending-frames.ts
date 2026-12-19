@@ -361,8 +361,12 @@ export function createPendingFrames({ messageWriter, captureTarget, options, cli
             if (agentOnly && !context.agentInFront) throw new HerdrError(AGENT_NOT_READY.code, AGENT_NOT_READY.message);
             const held = queueHeld(message.pane_id, false);
             const cardBlocked = context.cardBlocked || cardWaiting(message.pane_id);
-            const native = agent !== undefined && canQueueText(agent, text) && (agent !== "claude" || localClaude(agent));
-            if (native && agent === "codex") context.identity.requireEmptyCodexEditor = true;
+            // "Send queued messages automatically" as this PC's shared settings hold it: a queued follow-up from an app too
+            // old to ask for the agent's queue itself (no queue_agent) goes there too
+            const shown = context.identity.agent;
+            const queueAgent = agent ?? (message.delivery === "queue" && options.nativeQueue?.() === true && shown !== null && isQueueAgent(shown) ? shown : undefined);
+            const native = queueAgent !== undefined && canQueueText(queueAgent, text) && (queueAgent !== "claude" || localClaude(queueAgent));
+            if (native && queueAgent === "codex") context.identity.requireEmptyCodexEditor = true;
             let waited = false;
             if (!cardBlocked && (native || (!context.working && !held))) {
               // A request that raced the turn's finish still needs cancellable
