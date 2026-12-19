@@ -1,3 +1,4 @@
+import type { Socket } from "bun";
 import { afterEach, describe, expect, it } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { authenticatedWebSocket } from "../../platform/remote-websocket.ts";
@@ -201,6 +202,58 @@ async function answeredThrough(answer: (bridge: { write(text: string): void; end
 /** the connection and keep-alive lines of each answer head in `text`, by its status line */
 const connectionLines = (text: string) => text.split("\r\n\r\n").filter((part) => part.startsWith("HTTP/"))
   .map((head) => { const [status, ...lines] = head.split("\r\n"); return [status, lines.filter((line) => /^(connection|keep-alive):/i.test(line))]; });
+
+describe("the adapter's spare channels", () => {
+  /** a forward whose every new connection waits `ms` before it is carried on, as ssh waits for the PC to open a channel */
+  function slowForward(target: number, ms: number) {
+    type Side = { remote?: Socket<unknown>; held: Uint8Array[] };
+    const listener = kept(Bun.listen<Side>({ hostname: "127.0.0.1", port: 0, socket: {
+      open(local) {
+        local.data = { held: [] };
+        setTimeout(() => void Bun.connect<unknown>({ hostname: "127.0.0.1", port: target, socket: {
+          open(remote) { local.data.remote = remote; for (const chunk of local.data.held.splice(0)) remote.write(chunk); },
+          data(_remote, chunk) { local.write(chunk); },
+          close() { local.end(); },
+          error() { local.end(); },
+        } }).catch(() => local.end()), ms);
+      },
+      data(local, chunk) { if (local.data.remote) local.data.remote.write(chunk); else local.data.held.push(new Uint8Array(chunk)); },
+      close(local) { local.data.remote?.end(); },
+      error(local) { local.data.remote?.end(); },
+    } }));
+    return listener.port;
+  }
+
+  it("carries a request on a channel opened before it, once the adapter is in use", async () => {
+    const http = httpBridge();
+    const key = newBridgeKey();
+    const channel = serveBridgeChannel(key.keyPair, http.port!);
+    stops.push(() => channel.stop());
+    const adapter = bridgeAdapter(slowForward(channel.port, 300), key.publicKey, TOKEN, 5_000, { spares: 2 });
+    stops.push(() => adapter.stop());
+    const ask = async () => {
+      const started = performance.now();
+      const answer = await fetch(`http://127.0.0.1:${adapter.port}/api/health`, { headers: { authorization: `Bearer ${adapter.secret}` } });
+      expect(await answer.json()).toEqual({ ok: true });
+      return performance.now() - started;
+    };
+    expect(await ask()).toBeGreaterThanOrEqual(290);
+    await Bun.sleep(500);
+    // two at once, each on a spare
+    const [first, second] = await Promise.all([ask(), ask()]);
+    expect(first).toBeLessThan(250);
+    expect(second).toBeLessThan(250);
+  });
+
+  it("opens none before the adapter is first used", async () => {
+    let opened = 0;
+    const counting = kept(Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { open() { opened++; }, data() {} } }));
+    const adapter = bridgeAdapter(counting.port, newBridgeKey().publicKey, TOKEN, 5_000, { spares: 2 });
+    stops.push(() => adapter.stop());
+    await Bun.sleep(100);
+    expect(opened).toBe(0);
+  });
+});
 
 describe("the answer the adapter hands its caller", () => {
   const FINAL = "HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok";

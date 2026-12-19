@@ -515,14 +515,78 @@ export function release(side: Held): Uint8Array[] {
   return held;
 }
 
+/** how long a spare channel (spareChannels) is kept: the bridge's listener behind it closes an idle connection after 10 s */
+const SPARE_MAX_MS = 7_000;
+/** spares are kept ready only this long after a caller last used the adapter */
+const SPARE_ACTIVE_MS = 60_000;
+
+type ChannelHandlers = { onMessage?: (data: string | ArrayBuffer) => void; onClose?: () => void };
+
+/**
+ * Channels opened ahead of the callers that will use them. Each connection to the adapter carries one request on a channel
+ * of its own, and opening one costs SSH's channel open and the handshake: two round trips to the PC before the request is
+ * even sent. While the adapter is in use, `count` channels wait ready, so a request pays only its own round trip. A spare
+ * carries nothing until a caller takes it (its first request head is written only then), is let go before the bridge's
+ * listener would close it as idle, and one the bridge sends anything on before it is taken is closed.
+ */
+function spareChannels(forwardPort: number, bridgeKey: string, openMs: number, count: number) {
+  interface Spare { channel?: SecureChannel; handlers?: ChannelHandlers; gone: boolean; timer?: ReturnType<typeof setTimeout> }
+  const ready: Spare[] = [];
+  let opening = 0, usedAt = -Infinity, stopped = false;
+  const drop = (spare: Spare): boolean => {
+    const at = ready.indexOf(spare);
+    if (at < 0) return false;
+    ready.splice(at, 1);
+    clearTimeout(spare.timer);
+    return true;
+  };
+  const fill = (): void => {
+    if (stopped || performance.now() - usedAt > SPARE_ACTIVE_MS) return;
+    while (ready.length + opening < count) {
+      opening++;
+      const spare: Spare = { gone: false };
+      void openBridgeChannel(forwardPort, bridgeKey, AbortSignal.timeout(openMs), {
+        onMessage: (data) => {
+          if (spare.handlers) { spare.handlers.onMessage?.(data); return; }
+          // nothing is asked on a spare yet: whatever answers is not an answer to a caller
+          if (drop(spare)) spare.channel?.close(1000, "unasked");
+        },
+        onClose: () => { spare.gone = true; drop(spare); spare.handlers?.onClose?.(); },
+      }).then((channel) => {
+        opening--;
+        if (stopped || spare.gone) { channel.close(1000, "done"); return; }
+        spare.channel = channel;
+        ready.push(spare);
+        spare.timer = setTimeout(() => { if (drop(spare)) { channel.close(1000, "done"); fill(); } }, SPARE_MAX_MS);
+        spare.timer.unref?.();
+      }, () => { opening--; });
+    }
+  };
+  return {
+    /** a ready channel, its messages now `handlers`', or null when none is ready; either way more are opened for next time */
+    take(handlers: ChannelHandlers): SecureChannel | null {
+      usedAt = performance.now();
+      const spare = ready.shift();
+      if (spare) { clearTimeout(spare.timer); spare.handlers = handlers; }
+      fill();
+      return spare?.channel ?? null;
+    },
+    stop(): void {
+      stopped = true;
+      for (const spare of ready.splice(0)) { clearTimeout(spare.timer); spare.channel?.close(1000, "done"); }
+    },
+  };
+}
+
 /**
  * The app's own way into the channel: a listener on 127.0.0.1 this process binds itself (so no other program can have taken
  * its port), each connection to it carried through a channel of its own to the bridge behind `forwardPort`. A connection
  * whose first request does not carry `secret`, this adapter's own, is refused before any channel opens: another program
  * here can neither use the bridge through it nor learn the bridge's `token`, which only the adapter holds.
  */
-export function bridgeAdapter(forwardPort: number, bridgeKey: string, token: string, openMs: number): { port: number; secret: string; stop(): void } {
+export function bridgeAdapter(forwardPort: number, bridgeKey: string, token: string, openMs: number, options: { spares?: number } = {}): { port: number; secret: string; stop(): void } {
   const secret = randomBytes(32).toString("hex");
+  const spares = options.spares ? spareChannels(forwardPort, bridgeKey, openMs, options.spares) : null;
   const listener = Bun.listen<AdapterSide>({
     hostname: "127.0.0.1", port: 0,
     socket: {
@@ -576,11 +640,13 @@ export function bridgeAdapter(forwardPort: number, bridgeKey: string, token: str
             }
           }
         };
-        void openBridgeChannel(forwardPort, bridgeKey, AbortSignal.timeout(openMs), {
+        const handlers: ChannelHandlers = {
           onMessage: answered,
           // the bridge ended before what it sent could be judged: that is handed on as it came
           onClose: () => { if (answerHead) { const held = release(answerHead); answerHead = null; if (held.length) pipe?.fromChannel(Buffer.concat(held)); } pipe?.close(); },
-        }).then((channel) => {
+        };
+        const spare = spares?.take(handlers) ?? null;
+        void (spare ? Promise.resolve(spare) : openBridgeChannel(forwardPort, bridgeKey, AbortSignal.timeout(openMs), handlers)).then((channel) => {
           if (side.closed) { channel.close(); return; }
           pipe = new ChannelPipe(channel, local as Socket<unknown>, transports.get(channel)!);
           side.pipe = pipe;
@@ -594,5 +660,5 @@ export function bridgeAdapter(forwardPort: number, bridgeKey: string, token: str
       error(local) { local.data.closed = true; release(local.data); local.data.pipe?.peerEnded(); },
     },
   });
-  return { port: listener.port, secret, stop: () => listener.stop(true) };
+  return { port: listener.port, secret, stop: () => { spares?.stop(); listener.stop(true); } };
 }
