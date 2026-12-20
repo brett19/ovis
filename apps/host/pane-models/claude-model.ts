@@ -12,7 +12,7 @@
  * other settings, an id names one. Claude's `default` is left out: it runs a model the list names again, and its answer
  * ("Default (recommended)") names no model to confirm.
  */
-import type { PaneModelChoice } from "../../../packages/protocol/pane-model.ts";
+import type { PaneModelChoice, PaneModelSelection } from "../../../packages/protocol/pane-model.ts";
 import type { ModelControl } from "../agents/common/model-control.ts";
 import { askCli, keptList, typedModelControl, type TypedModelSources } from "./typed-model.ts";
 
@@ -74,6 +74,28 @@ async function askClaude(): Promise<ClaudeModelInfo[] | null> {
   const answer = await askCli(["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--no-session-persistence",
     "--strict-mcp-config", "--settings", JSON.stringify({ disableAllHooks: true })], request);
   return answer === null ? null : initializeModels(answer);
+}
+
+/**
+ * The model and effort Claude's screen shows before its first turn, while no transcript exists to read them from: its
+ * header ("Opus 5.5 with high effort · Claude Team": the model by the name the list gives it) and the result line of
+ * the last `/effort` ("Set effort level to high (saved as ...)"), which comes after the header and so wins. Null where
+ * the screen shows neither. A line that stood before a change is no confirmation of it: the caller compares this read
+ * to the one it made before typing (typed-model.ts), and only the latest line counts.
+ */
+export function claudeScreenSetting(screen: string, listed: readonly ClaudeModelInfo[]): PaneModelSelection | null {
+  const names = [...claudeChoices(listed).values()].map(({ choice }) => choice).sort((a, b) => b.label.length - a.label.length);
+  let model: string | null = null, effort: string | null = null;
+  for (const line of screen.split("\n")) {
+    const header = /^\W*(.+?) with (\w+) effort\b/.exec(line);
+    if (header) {
+      const named = names.find(({ label }) => header[1]!.trim().endsWith(label));
+      if (named) { model = named.id; effort = header[2]!; }
+    }
+    const set = /Set effort level to (\w+)/.exec(line);
+    if (set) effort = set[1]!;
+  }
+  return model === null ? null : { model, effort };
 }
 
 const kept = keptList(askClaude);
