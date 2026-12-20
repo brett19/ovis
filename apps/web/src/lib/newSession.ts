@@ -8,7 +8,7 @@
  */
 import type { CreateTabRequest, CreateWorkspaceRequest, WorkspaceCreated } from "../../../../packages/protocol/protocol.ts";
 import type { LaunchModes } from "./agentLaunchMode.ts";
-import { firstPromptDelivery, launchAgent, launchCapabilities, launchChoiceFault } from "./agentLaunchMode.ts";
+import { firstPromptDelivery, launchAgent, launchCapabilities, launchChoiceFault, launchDefaults, type LaunchDefaultSettings } from "./agentLaunchMode.ts";
 
 export interface NewSessionFields {
   agent: string;
@@ -16,12 +16,14 @@ export interface NewSessionFields {
   effort: string;
   ultracode?: boolean | undefined;
   prompt: string;
+  /** Claude only: the usage key of the sign-in to start under (POST create `agent.account`); empty: the default */
+  account?: string | undefined;
 }
 
 export type FirstPrompt = { text: string; via: "positional" | "pending" };
 
 export type NewSessionLaunch =
-  | { agent: { kind: string; args?: string[] } | null; prompt: FirstPrompt | null }
+  | { agent: { kind: string; args?: string[]; account?: string } | null; prompt: FirstPrompt | null }
   | { fault: "model" | "effort" | "ultracode" | "prompt" };
 
 export function newSessionLaunch(fields: NewSessionFields, modes: LaunchModes): NewSessionLaunch {
@@ -29,8 +31,9 @@ export function newSessionLaunch(fields: NewSessionFields, modes: LaunchModes): 
   if (fault !== null) return { fault };
   const via = firstPromptDelivery(fields.agent, fields.prompt);
   const text = fields.prompt.trim();
+  const agent = launchAgent(fields.agent, modes, { model: fields.model, effort: fields.effort, ultracode: fields.ultracode, prompt: via === "positional" ? text : "" });
   return {
-    agent: launchAgent(fields.agent, modes, { model: fields.model, effort: fields.effort, ultracode: fields.ultracode, prompt: via === "positional" ? text : "" }),
+    agent: agent !== null && agent.kind === "claude" && fields.account ? { ...agent, account: fields.account } : agent,
     prompt: via === null ? null : { text, via },
   };
 }
@@ -74,4 +77,88 @@ export function firstMessageOutcome(request: CreateWorkspaceRequest, result: Wor
   const answer = result.first_message;
   if (answer && "id" in answer) return { kind: "queued" };
   return { kind: "not_queued", error: answer && "error" in answer ? answer.error : null };
+}
+
+/** the dialog's last account, as the last agent is (AgentPicker's rememberAgent), kept for each PC: an account is one PC's sign-in */
+const accountKey = (machineId: string): string => `ovis:new-session-account:${machineId}`;
+
+export function rememberedAccount(machineId: string): string {
+  try {
+    return window.localStorage.getItem(accountKey(machineId)) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+/** "" (the default account) forgets the choice */
+export function rememberAccount(machineId: string, account: string): void {
+  try {
+    if (account === "") window.localStorage.removeItem(accountKey(machineId));
+    else window.localStorage.setItem(accountKey(machineId), account);
+  } catch {
+    /* private mode: the choice simply is not remembered */
+  }
+}
+
+/** the account to start with: the remembered one while this PC still lists it, else the default ("") */
+export function startingAccount(remembered: string, listed: readonly { key: string }[]): string {
+  return listed.some((account) => account.key === remembered) ? remembered : "";
+}
+
+/**
+ * The model and effort the dialog last launched an agent with after the user changed them there, per agent kind. `base`
+ * is the Settings default each was taken over: once Settings' default for the agent is another, the choice is dropped.
+ */
+export interface RememberedLaunch {
+  model?: string;
+  effort?: string;
+  base?: { model?: string; effort?: string };
+}
+
+const launchKey = (kind: string): string => `ovis:new-session-launch:${kind}`;
+
+export function rememberedLaunch(kind: string): RememberedLaunch {
+  try {
+    const parsed: unknown = JSON.parse(window.localStorage.getItem(launchKey(kind)) ?? "null");
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return {};
+    const { model, effort, base } = parsed as Record<string, unknown>;
+    const was = typeof base === "object" && base !== null ? base as Record<string, unknown> : {};
+    return {
+      ...(typeof model === "string" ? { model } : {}), ...(typeof effort === "string" ? { effort } : {}),
+      base: { ...(typeof was["model"] === "string" ? { model: was["model"] } : {}), ...(typeof was["effort"] === "string" ? { effort: was["effort"] } : {}) },
+    };
+  } catch {
+    return {};
+  }
+}
+
+/** Only what the user changed in the dialog is kept (`model` and `effort` undefined: left as they were); the rest follows Settings */
+export function rememberLaunch(kind: string, changed: { model?: string | undefined; effort?: string | undefined }, settings: LaunchDefaultSettings): void {
+  if (kind === "" || (changed.model === undefined && changed.effort === undefined)) return;
+  try {
+    const kept = rememberedLaunch(kind);
+    const defaults = launchDefaults(kind, settings);
+    const next: RememberedLaunch = {
+      ...kept,
+      ...(changed.model === undefined ? {} : { model: changed.model.trim() }),
+      ...(changed.effort === undefined ? {} : { effort: changed.effort }),
+      base: { ...kept.base, ...(changed.model === undefined ? {} : { model: defaults.model }), ...(changed.effort === undefined ? {} : { effort: defaults.effort }) },
+    };
+    window.localStorage.setItem(launchKey(kind), JSON.stringify(next));
+  } catch {
+    /* private mode: the choice simply is not remembered */
+  }
+}
+
+/**
+ * The model and effort the dialog starts an agent with: Settings' defaults, over which what the user last changed here
+ * (rememberLaunch) wins while the agent's launch still takes it, and while Settings' default is still the one it was
+ * taken over: a default changed in Settings since is the newer choice.
+ */
+export function launchStart(kind: string, settings: LaunchDefaultSettings): { model: string; effort: string } {
+  const defaults = launchDefaults(kind, settings);
+  const kept = rememberedLaunch(kind);
+  const model = kept.model === undefined || kept.base?.model !== defaults.model || launchChoiceFault(kind, { model: kept.model }) !== null ? defaults.model : kept.model;
+  const effort = kept.effort === undefined || kept.base?.effort !== defaults.effort || launchChoiceFault(kind, { effort: kept.effort }) !== null ? defaults.effort : kept.effort;
+  return { model, effort };
 }

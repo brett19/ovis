@@ -9,6 +9,10 @@ import { clearNewSessionDrafts, NewSessionDialog } from "./NewSessionDialog.tsx"
 
 describe("NewSessionDialog", () => {
   let page: Page;
+  // what the stubbed PC answers: the agents it offers and the Claude sign-ins it lists, and the last create request it got
+  let agentsAnswer: unknown[] = [{ kind: "codex", label: "Codex" }];
+  let accountsAnswer: unknown = {};
+  let requests: { path: string; body: { agent?: { kind: string; args?: string[]; account?: string } } }[] = [];
   const HTMLElementBefore = Object.getOwnPropertyDescriptor(globalThis, "HTMLElement");
   const ResizeObserverBefore = Object.getOwnPropertyDescriptor(globalThis, "ResizeObserver");
 
@@ -29,12 +33,20 @@ describe("NewSessionDialog", () => {
       value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
     });
     clearNewSessionDrafts();
+    agentsAnswer = [{ kind: "codex", label: "Codex" }];
+    accountsAnswer = {};
+    requests = [];
     spyOn(globalThis, "fetch").mockImplementation(
       Object.assign(
-        async (input: string | URL | Request) => {
+        async (input: string | URL | Request, init?: RequestInit) => {
           const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
           if (url.includes("/agents/catalog")) return Response.json({ agents: [] });
-          if (url.includes("/agents")) return Response.json({ agents: [{ kind: "codex", label: "Codex" }] });
+          if (url.includes("/agent-accounts")) return Response.json(accountsAnswer);
+          if (url.includes("/agents")) return Response.json({ agents: agentsAnswer });
+          if (url.includes("/workspace/create") || url.includes("/tab/create")) {
+            requests.push({ path: url, body: JSON.parse(String(init?.body ?? "{}")) });
+            return Response.json({ workspace_id: "w2", pane_id: "p2", agent_started: true });
+          }
           if (url.includes("/workspace/create")) return Response.json({ workspace_id: "w2", pane_id: "p2", agent_started: true });
           if (url.includes("/directories")) return Response.json({ path: "/work", home: "/home/dev", entries: [] });
           return Response.json({});
@@ -140,5 +152,137 @@ describe("NewSessionDialog", () => {
     } finally {
       window.history.pushState = origPush;
     }
+  });
+  describe("account and model memory", () => {
+    const two = { claude: [{ key: "claude:uuid-a", label: "a@example.test" }, { key: "claude:uuid-b", label: "b@example.test" }] };
+    const claude = [{ kind: "claude", label: "Claude Code" }];
+
+    const open = async (): Promise<void> => {
+      await page.render(
+        <SettingsProvider>
+          <MachineContext.Provider value="pc1">
+            <NewSessionDialog open defaultCwd="/work/repo" onClose={() => undefined} onCreated={() => undefined} />
+          </MachineContext.Provider>
+        </SettingsProvider>,
+      );
+      await act(async () => { for (let turn = 0; turn < 6; turn += 1) await Promise.resolve(); });
+    };
+    const choose = async (selector: string, value: string): Promise<void> => {
+      const field = document.querySelector<HTMLSelectElement>(selector)!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(page.window.HTMLSelectElement.prototype, "value")!.set!.call(field, value);
+        field.dispatchEvent(new page.window.Event("change", { bubbles: true }) as unknown as Event);
+      });
+    };
+    const typeModel = async (value: string): Promise<void> => {
+      const field = document.querySelector<HTMLInputElement>("#new-session-model")!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(page.window.HTMLInputElement.prototype, "value")!.set!.call(field, value);
+        field.dispatchEvent(new page.window.Event("input", { bubbles: true }) as unknown as Event);
+      });
+    };
+    const start = async (): Promise<void> => {
+      const form = document.querySelector<HTMLFormElement>("form.modal.new-session-modal")!;
+      await act(async () => {
+        form.dispatchEvent(new page.window.Event("submit", { bubbles: true, cancelable: true }) as unknown as Event);
+        for (let turn = 0; turn < 6; turn += 1) await Promise.resolve();
+      });
+    };
+
+    it("shows the account choice for Claude with two sign-ins, and sends the chosen key in the create request", async () => {
+      window.localStorage.setItem("ovis:new-session-agent", "claude");
+      agentsAnswer = claude;
+      accountsAnswer = two;
+      await open();
+      const picker = document.querySelector<HTMLSelectElement>("#new-session-account");
+      expect(picker).not.toBeNull();
+      expect([...picker!.options].map((option) => [option.value, option.textContent])).toEqual([["", "Default"], ["claude:uuid-a", "a@example.test"], ["claude:uuid-b", "b@example.test"]]);
+      await choose("#new-session-account", "claude:uuid-b");
+      await start();
+      expect(requests).toHaveLength(1);
+      expect(requests[0]!.body.agent).toEqual({ kind: "claude", account: "claude:uuid-b" });
+    });
+
+    it("sends no account while Default stays chosen", async () => {
+      window.localStorage.setItem("ovis:new-session-agent", "claude");
+      agentsAnswer = claude;
+      accountsAnswer = two;
+      await open();
+      await start();
+      expect(requests[0]!.body.agent).toEqual({ kind: "claude" });
+    });
+
+    it("hides the choice with one sign-in, with none, and for another agent", async () => {
+      window.localStorage.setItem("ovis:new-session-agent", "claude");
+      agentsAnswer = claude;
+      accountsAnswer = { claude: [two.claude[0]] };
+      await open();
+      expect(document.querySelector("#new-session-account")).toBeNull();
+      await page.close();
+      page = openPage("http://ovis.test/");
+      window.localStorage.setItem("ovis:new-session-agent", "codex");
+      agentsAnswer = [...claude, { kind: "codex", label: "Codex" }];
+      accountsAnswer = two;
+      await open();
+      expect(document.querySelector("#new-session-account")).toBeNull();
+    });
+
+    it("remembers the account for this PC, preselects it next time, and falls back to Default when it is gone", async () => {
+      window.localStorage.setItem("ovis:new-session-agent", "claude");
+      agentsAnswer = claude;
+      accountsAnswer = two;
+      await open();
+      await choose("#new-session-account", "claude:uuid-a");
+      await start();
+      expect(window.localStorage.getItem("ovis:new-session-account:pc1")).toBe("claude:uuid-a");
+      expect(window.localStorage.getItem("ovis:new-session-account:pc2")).toBeNull();
+      await page.close();
+      page = openPage("http://ovis.test/");
+      window.localStorage.setItem("ovis:new-session-agent", "claude");
+      window.localStorage.setItem("ovis:new-session-account:pc1", "claude:uuid-a");
+      await open();
+      expect(document.querySelector<HTMLSelectElement>("#new-session-account")!.value).toBe("claude:uuid-a");
+      await page.close();
+      page = openPage("http://ovis.test/");
+      window.localStorage.setItem("ovis:new-session-agent", "claude");
+      window.localStorage.setItem("ovis:new-session-account:pc1", "claude:gone");
+      await open();
+      expect(document.querySelector<HTMLSelectElement>("#new-session-account")!.value).toBe("");
+    });
+
+    it("remembers the model and effort changed here for the agent, and starts with them next time", async () => {
+      window.localStorage.setItem("ovis:new-session-agent", "claude");
+      agentsAnswer = claude;
+      await open();
+      await typeModel("fable");
+      await choose("#new-session-effort", "high");
+      await start();
+      expect(requests[0]!.body.agent).toEqual({ kind: "claude", args: ["--model", "fable", "--effort", "high"] });
+      expect(JSON.parse(window.localStorage.getItem("ovis:new-session-launch:claude")!)).toEqual({ model: "fable", effort: "high", base: { model: "", effort: "" } });
+      await page.close();
+      page = openPage("http://ovis.test/");
+      window.localStorage.setItem("ovis:new-session-agent", "claude");
+      window.localStorage.setItem("ovis:new-session-launch:claude", JSON.stringify({ model: "fable", effort: "high", base: { model: "", effort: "" } }));
+      await open();
+      expect(document.querySelector<HTMLInputElement>("#new-session-model")!.value).toBe("fable");
+      expect(document.querySelector<HTMLSelectElement>("#new-session-effort")!.value).toBe("high");
+    });
+
+    it("drops a remembered model and effort once Settings' default for the agent is not the one they were taken over", async () => {
+      window.localStorage.setItem("ovis:new-session-agent", "claude");
+      window.localStorage.setItem("ovis:new-session-launch:claude", JSON.stringify({ model: "fable", effort: "high", base: { model: "opus", effort: "low" } }));
+      agentsAnswer = claude;
+      await open();
+      expect(document.querySelector<HTMLInputElement>("#new-session-model")!.value).toBe("");
+      expect(document.querySelector<HTMLSelectElement>("#new-session-effort")!.value).toBe("");
+    });
+
+    it("keeps nothing when the model and effort were not changed", async () => {
+      window.localStorage.setItem("ovis:new-session-agent", "claude");
+      agentsAnswer = claude;
+      await open();
+      await start();
+      expect(window.localStorage.getItem("ovis:new-session-launch:claude")).toBeNull();
+    });
   });
 });

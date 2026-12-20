@@ -39,7 +39,7 @@ it("names a model and an effort for the agents whose CLI documents them, and a p
   // Letta Code takes a prompt only with `-p`, its headless mode (letta-code 0.34.23, apps/web/src/cli/args.ts)
   for (const kind of ["opencode", "kiro", "droid", ""]) expect(launchCapabilities(kind)).toEqual({ model: false, efforts: [], ultracode: false, positionalPrompt: false });
   for (const kind of ["omp", "pi", "gemini", "letta"]) expect(launchCapabilities(kind)).toEqual({ model: true, efforts: [], ultracode: false, positionalPrompt: false });
-  expect(modelSuggestions("claude")).toEqual(["sonnet", "opus", "haiku"]);
+  expect(modelSuggestions("claude")).toEqual(["sonnet", "opus", "haiku", "fable"]);
   expect(modelSuggestions("codex")).toEqual([]);
 });
 
@@ -160,4 +160,9 @@ it("gives the server a launch it accepts for every agent's skip", () => {
     expect(args?.length ?? 0).toBeGreaterThan(0);
     expect(launchArgsFault(kind, args!)).toBeNull();
   }
+});
+
+it("a Claude launch takes fable as it takes any model, as --model <alias>", () => {
+  expect(launchChoiceFault("claude", { model: "fable" })).toBeNull();
+  expect(launchArgs("claude", plain, { model: "fable", effort: "high" })).toEqual(["--model", "fable", "--effort", "high"]);
 });

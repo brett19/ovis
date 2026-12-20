@@ -57,6 +57,8 @@ export const WORKSPACE_ZH: Record<string, string> = {
   "model, effort": "模型、推理强度",
   "Empty: the agent's own model.": "留空则使用代理自身的模型。",
   "Levels depend on the model.": "可选的级别取决于模型。",
+  "The Claude sign-in this session uses": "此会话使用的 Claude 登录",
+  "A worktree starts under the default account. Choose Default, or open the folder as a workspace.": "工作树以默认账户启动。请选择“默认”,或将该文件夹作为工作区打开。",
   "Saved as dsh-tui's default for every later session, outside Ovis too. A default set in dsh-tui's /settings wins over it.": "会保存为之后所有 dsh-tui 会话的默认值，在 Ovis 之外也生效。若在 dsh-tui 的 /settings 中设置了默认值，则以该值为准。",
   "Ultracode": "Ultracode",
   "Claude Code 2.1.284 or later": "Claude Code 2.1.284 或更高版本",

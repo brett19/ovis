@@ -164,7 +164,7 @@ const CAPABILITIES: Readonly<Record<string, LaunchCapabilities>> = {
 };
 
 const MODEL_ALIASES: Readonly<Record<string, readonly string[]>> = {
-  claude: ["sonnet", "opus", "haiku"],
+  claude: ["sonnet", "opus", "haiku", "fable"],
 };
 
 export function modelSuggestions(kind: string): readonly string[] {

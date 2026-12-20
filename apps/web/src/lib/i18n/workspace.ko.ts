@@ -57,6 +57,8 @@ export const WORKSPACE_KO: Record<string, string> = {
   "model, effort": "모델, 노력 수준",
   "Empty: the agent's own model.": "비우면 에이전트 자체 모델을 씁니다.",
   "Levels depend on the model.": "고를 수 있는 수준은 모델에 따라 다릅니다.",
+  "The Claude sign-in this session uses": "이 세션이 사용하는 Claude 로그인",
+  "A worktree starts under the default account. Choose Default, or open the folder as a workspace.": "워크트리는 기본 계정으로 시작합니다. 기본값을 선택하거나 폴더를 워크스페이스로 여세요.",
   "Saved as dsh-tui's default for every later session, outside Ovis too. A default set in dsh-tui's /settings wins over it.": "이후 모든 dsh-tui 세션의 기본값으로 저장되며 Ovis 밖에서도 적용됩니다. dsh-tui의 /settings에 정해 둔 기본값이 있으면 그 값이 우선합니다.",
   "Ultracode": "Ultracode",
   "Claude Code 2.1.284 or later": "Claude Code 2.1.284 이상",
