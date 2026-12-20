@@ -14,6 +14,7 @@
  */
 import type { PaneModelChoice } from "../../../packages/protocol/pane-model.ts";
 import type { ModelControl } from "../agents/common/model-control.ts";
+import { claudeProgram } from "../agents/claude/claude-program.ts";
 import { askCli, keptList, typedModelControl, type TypedModelSources } from "./typed-model.ts";
 
 /** One model of Claude's `initialize` answer, as much of it as is read here. */
@@ -71,7 +72,7 @@ function modelInfo(model: unknown): ClaudeModelInfo[] {
 
 async function askClaude(): Promise<ClaudeModelInfo[] | null> {
   const request = `${JSON.stringify({ type: "control_request", request_id: "ovis-models", request: { subtype: "initialize" } })}\n`;
-  const answer = await askCli(["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--no-session-persistence",
+  const answer = await askCli([await claudeProgram() ?? "claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--no-session-persistence",
     "--strict-mcp-config", "--settings", JSON.stringify({ disableAllHooks: true })], request);
   return answer === null ? null : initializeModels(answer);
 }
