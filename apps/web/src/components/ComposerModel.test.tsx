@@ -47,9 +47,9 @@ describe("the composer's model switch", () => {
   let breaks: boolean;
   let reads: number;
 
-  function Pill({ kind, status, target }: { kind: string; status: string; target?: string | null }) {
+  function Pill({ kind, status, target, account }: { kind: string; status: string; target?: string | null; account?: string | null }) {
     const control = usePaneModel(PANE, kind, reports, true, status, target);
-    return <ModelSwitch control={control}>{`${control.shown.model ?? "none"} ${control.shown.effort ?? "none"}`}</ModelSwitch>;
+    return <ModelSwitch control={control} account={account ?? null}>{`${control.shown.model ?? "none"} ${control.shown.effort ?? "none"}`}</ModelSwitch>;
   }
 
   beforeEach(() => {
@@ -634,6 +634,19 @@ describe("the composer's model switch", () => {
     agent = { ...agent, via: "claude" };
     await open();
     expect(all(".composer-model-foot").map((note) => note.textContent)).toEqual(["Claude Code may also keep what you pick as its default for new sessions."]);
+  });
+
+  it("tells a Claude chat's account, read-only, with how to switch it", async () => {
+    await page.render(<SettingsProvider><Pill kind="claude" status="idle" account="me@example.com" /></SettingsProvider>);
+    await until(() => switches() === 1);
+    await press(pill());
+    await until(() => menu() !== null);
+    expect(all(".composer-model-account").map((note) => note.textContent)).toEqual(["Account: me@example.comStart a new chat to switch account"]);
+  });
+
+  it("tells no account where none is known", async () => {
+    await open();
+    expect(all(".composer-model-account").length).toBe(0);
   });
 
   it("is a bottom sheet on a phone, which its scrim closes", async () => {

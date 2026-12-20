@@ -207,6 +207,8 @@ export function rowNames(choices: readonly PaneModelChoice[]): Map<string, strin
 interface ModelSwitchProps {
   control: ReturnType<typeof usePaneModel>;
   children: ReactNode;
+  /** the account (an email) a Claude pane is signed in as, shown read-only in the panel where there are several; null or absent shows nothing */
+  account?: string | null;
 }
 
 /**
@@ -214,12 +216,12 @@ interface ModelSwitchProps {
  * choose, or where there is something to say of it (`control.trouble`: it is picked in its own terminal, or its lists
  * could not be read), they are the button below; anywhere else, and until the agent has answered, the words alone.
  */
-export function ModelSwitch({ control, children }: ModelSwitchProps) {
+export function ModelSwitch({ control, children, account = null }: ModelSwitchProps) {
   const t = useT();
   const { state, trouble } = control;
   const choosable = state !== null && (listedModels(state).length > 1 || state.efforts.length > 1);
   return choosable || trouble !== null
-    ? <ModelButton control={control}>{children}</ModelButton>
+    ? <ModelButton control={control} account={account}>{children}</ModelButton>
     : <span className="composer-model-info" aria-label={t("Model and reasoning")}>{children}</span>;
 }
 
@@ -233,7 +235,7 @@ const SPINNER_AFTER_MS = 1000;
  * the agent refused, or a first read that failed, its glyph is the alert and the panel says why; the refusal is settled
  * as that panel closes.
  */
-function ModelButton({ control, children }: ModelSwitchProps) {
+function ModelButton({ control, children, account = null }: ModelSwitchProps) {
   const t = useT();
   const paneShown = useContext(PaneShownContext);
   const anchor = useRef<HTMLButtonElement>(null);
@@ -293,7 +295,7 @@ function ModelButton({ control, children }: ModelSwitchProps) {
         </span>
         {says !== null && <span className="visually-hidden">{says}</span>}
       </button>
-      {visible && anchor.current && <ModelMenu anchor={anchor.current} agent={control.agent} state={control.state} trouble={trouble} refused={refused} start={start}
+      {visible && anchor.current && <ModelMenu anchor={anchor.current} agent={control.agent} state={control.state} account={account} trouble={trouble} refused={refused} start={start}
         onChange={change} onClose={close} onRetry={control.readAgain} />}
     </>
   );
@@ -329,6 +331,8 @@ interface ModelMenuProps {
   /** the pane's agent, whose mark a model's row starts with where the model's maker is not known */
   agent: string | null;
   state: PaneModelState | null;
+  /** the Claude account the pane is signed in as, told read-only under the lists; null where unknown or the only one */
+  account: string | null;
   trouble: ModelTrouble | null;
   /** why the agent did not take the last change, said over the lists; null where it took it */
   refused: string | null;
@@ -381,7 +385,7 @@ const MODEL_LONG_CLASS = "h-[var(--model-box)] min-h-[min(calc(var(--model-pitch
 const NOTE_ROW_CLASS =
   "flex flex-none items-start gap-[var(--space-2)] m-0 py-[var(--space-2-5)] text-md leading-[var(--lh-base)] [overflow-wrap:anywhere] select-text [&_span]:flex-auto [&_span]:min-w-0 [&_svg]:flex-none [&_svg]:w-[var(--icon-size-md)] [&_svg]:h-[var(--icon-size-md)] [&_svg]:mt-[calc((1lh-var(--icon-size-md))/2)]";
 
-function ModelMenu({ anchor, agent, state, trouble, refused, start, onChange, onClose, onRetry }: ModelMenuProps) {
+function ModelMenu({ anchor, agent, state, account, trouble, refused, start, onChange, onClose, onRetry }: ModelMenuProps) {
   const t = useT();
   const id = useId();
   const surface = useRef<HTMLDivElement>(null);
@@ -660,6 +664,12 @@ function ModelMenu({ anchor, agent, state, trouble, refused, start, onChange, on
           <div className={segmentedClasses("composer-model-levels flex-wrap", { display: "flex" })} role="menu" aria-labelledby={`${id}-effort`}>{levelRows}</div>
         </div>
       )}
+      {account !== null && (
+        <p className={cn("composer-model-account flex-none m-0 py-[var(--space-2)] [border-top:var(--hairline)_solid_var(--border)] text-text-dim text-xs leading-[var(--lh-base)] [overflow-wrap:anywhere] select-text", sheet ? "px-0" : "px-[var(--space-3)]")}>
+          <span className="block text-text">{t("Account: {account}", { account })}</span>
+          <span className="block">{t("Start a new chat to switch account")}</span>
+        </p>
+      )}
       {(state?.via === "claude" || state?.via === "agy") && <p className={cn("composer-model-foot flex-none m-0 py-[var(--space-2)] [border-top:var(--hairline)_solid_var(--border)] text-text-dim text-xs leading-[var(--lh-base)]", sheet ? "px-0" : "px-[var(--space-3)]")}>{state.via === "claude" ? t("Claude Code may also keep what you pick as its default for new sessions.") : t("Antigravity also keeps what you pick as its default for new sessions.")}</p>}
     </>
   );
@@ -667,7 +677,7 @@ function ModelMenu({ anchor, agent, state, trouble, refused, start, onChange, on
   // a press keeps the focus where it is, but for the field and the words said, whose words can be selected
   const keepFocus = (event: ReactMouseEvent<HTMLDivElement>): void => {
     const on = event.target as HTMLElement;
-    if (on.tagName !== "INPUT" && on.closest(".composer-model-refused, .composer-model-note") === null) event.preventDefault();
+    if (on.tagName !== "INPUT" && on.closest(".composer-model-refused, .composer-model-note, .composer-model-account") === null) event.preventDefault();
   };
   if (sheet) {
     return (
