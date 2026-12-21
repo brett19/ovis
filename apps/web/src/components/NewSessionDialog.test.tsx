@@ -46,7 +46,7 @@ describe("NewSessionDialog", () => {
           if (url.includes("/agent-accounts")) return accountsReply ? accountsReply() : Response.json(accountsAnswer);
           if (url.includes("/agents")) return Response.json({ agents: agentsAnswer });
           if (url.includes("/workspace/create") || url.includes("/tab/create")) {
-            requests.push({ path: url, body: JSON.parse(String(init?.body ?? "{}")) });
+            requests.push({ path: url, body: JSON.parse(typeof init?.body === "string" ? init.body : "{}") });
             return Response.json({ workspace_id: "w2", pane_id: "p2", agent_started: true });
           }
           if (url.includes("/workspace/create")) return Response.json({ workspace_id: "w2", pane_id: "p2", agent_started: true });
