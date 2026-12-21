@@ -208,10 +208,14 @@ export function useSelectTarget({ selectedMachineId, setConnected, setConnectedB
     document.addEventListener("focusin", spent, true);
     return () => document.removeEventListener("focusin", spent, true);
   }, [closeHeir, takesKeyboard]);
+  // A link that names a pane this PC does not have selects no pane, and says so: the page never puts the person in front of another
+  // pane they did not ask for (a send typed into it would go there). The pane list is still one tap away. Ends on any selection.
+  const missedLink = useRef(false);
   const lastSeen = useRef<{ machine: string; pane: string; roster: NonNullable<typeof snapshot>; previous: string | null } | null>(null);
   useEffect(() => {
     // An offline PC's cached roster cannot invalidate a selection.
     if (!snapshot || selectedMachine?.state !== "connected") return;
+    if (selectedPaneId !== null) missedLink.current = false;
     const seen = lastSeen.current?.machine === selectedMachineId && lastSeen.current.pane === selectedPaneId ? lastSeen.current : null;
     const fallback = (current: typeof snapshot) => ((seen && paneAfterClose(seen.roster, current, seen.pane, seen.previous, (scope, id) => lastViewedPane(scope, selectedMachineId, id)))
       ?? current.panes.find((pane) => pane.pane_id === current.focused_pane_id)?.pane_id ?? current.panes[0]?.pane_id ?? null);
@@ -268,6 +272,7 @@ export function useSelectTarget({ selectedMachineId, setConnected, setConnectedB
           const { current, confirmed } = read;
           if (land(confirmed)) return;
           if (current.panes.some((pane) => pane.pane_id === selectedPaneId)) return;
+          if (linked.pane && !linked.workspace) { missedLink.current = true; setSelectedPaneId(null); return; }
           setSelectedPaneId(fallback(current));
           if (selectedPaneId !== null) setAutoSelected(true);
         });
@@ -275,7 +280,7 @@ export function useSelectTarget({ selectedMachineId, setConnected, setConnectedB
       }
     }
     if (snapshot.panes.some((pane) => pane.pane_id === selectedPaneId)) return;
-    if (selectedPaneId === null) { setSelectedPaneId(fallback(snapshot)); return; }
+    if (selectedPaneId === null) { if (!missedLink.current) setSelectedPaneId(fallback(snapshot)); return; }
     const moving = (): boolean => movingPanes.current.has(paneStorageId(selectedMachineId, selectedPaneId));
     if (moving()) return;
     // The combined roster is cached: a newly created pane can be selected before it
