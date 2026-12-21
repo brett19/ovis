@@ -150,6 +150,9 @@ export function useSelectTarget({ selectedMachineId, setConnected, setConnectedB
     lastStoredSelection.current = { machineId, paneId };
     storeSelection(machineId, paneId);
   }, []);
+  // A link that names a pane this PC does not have selects no pane, and says so: the page never puts the person in front of another
+  // pane they did not ask for (a send typed into it would go there). The pane list is still one tap away. Ends on any selection.
+  const missedLink = useRef(false);
   const selectTarget = useCallback((machineId: string, paneId: string | null, view?: PaneView, keepNote = false, focusInput = true) => {
     const samePane = machineId === selectedMachineRef.current && paneId === selectedPaneRef.current;
     if (!samePane) startPaneTiming(keepNote || !focusInput || paneId === null ? null : paneStorageId(machineId, paneId));
@@ -161,6 +164,8 @@ export function useSelectTarget({ selectedMachineId, setConnected, setConnectedB
     // on the same PC keeps the connected socket, which never reports again: resetting here
     // left the header on "reconnecting" after every pane switch.
     if (machineId !== selectedMachineRef.current) { setConnected(false); setConnectedBefore(false); }
+    // any pick, even of no pane, ends the missed link's hold on the selection
+    missedLink.current = false;
     setSelectedMachineId(machineId); setSelectedPaneId(paneId); setAutoSelected(!focusInput);
     if (focusInput) setDrawerOpen(false);
     setOutputStopped(false);
@@ -208,9 +213,6 @@ export function useSelectTarget({ selectedMachineId, setConnected, setConnectedB
     document.addEventListener("focusin", spent, true);
     return () => document.removeEventListener("focusin", spent, true);
   }, [closeHeir, takesKeyboard]);
-  // A link that names a pane this PC does not have selects no pane, and says so: the page never puts the person in front of another
-  // pane they did not ask for (a send typed into it would go there). The pane list is still one tap away. Ends on any selection.
-  const missedLink = useRef(false);
   const lastSeen = useRef<{ machine: string; pane: string; roster: NonNullable<typeof snapshot>; previous: string | null } | null>(null);
   useEffect(() => {
     // An offline PC's cached roster cannot invalidate a selection.
