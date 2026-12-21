@@ -77,5 +77,5 @@ export function runtimeIdentity(said: Record<string, unknown> | undefined): Pick
   if (said?.["runtime"] !== "herdr-core") return {};
   const offered = said["layout"];
   const yes = (call: keyof HerdrCoreLayout): boolean => typeof offered === "object" && offered !== null && (offered as Record<string, unknown>)[call] === true;
-  return { runtime: "herdr-core", layout: { rename: yes("rename"), split: yes("split"), move: yes("move"), arrange: yes("arrange"), worktrees: yes("worktrees") }, ...(said["restore_screen"] === true ? { restore_screen: true } : {}) };
+  return { runtime: "herdr-core", layout: { rename: yes("rename"), split: yes("split"), move: yes("move"), arrange: yes("arrange"), worktrees: yes("worktrees"), ...(yes("pane_name") ? { pane_name: true } : {}) }, ...(said["restore_screen"] === true ? { restore_screen: true } : {}) };
 }
