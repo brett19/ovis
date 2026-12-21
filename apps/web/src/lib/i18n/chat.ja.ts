@@ -38,6 +38,7 @@ export const CHAT_JA: Record<string, string> = {
   "Chat read timed out.": "会話の読み込みがタイムアウトしました。",
   "Thinking…": "思考中…",
   "Updating conversation…": "会話を更新中…",
+  "Refreshing…": "更新中…",
   "Conversation update delayed · {time}": "会話の更新が遅れています · {time}",
   "Updates paused — waiting for the agent's next activity": "更新を一時停止中 — エージェントの次の動作を待っています",
   "Grok chat is unavailable. Open Terminal to see activity and tool calls.": "Grokのチャットを利用できません。ターミナルを開いて動作状況とツール呼び出しを確認してください。",

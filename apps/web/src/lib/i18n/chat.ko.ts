@@ -38,6 +38,7 @@ export const CHAT_KO: Record<string, string> = {
   "Chat read timed out.": "대화 읽기 시간이 초과되었습니다.",
   "Thinking…": "생각 중…",
   "Updating conversation…": "대화 업데이트 중…",
+  "Refreshing…": "새로 고치는 중…",
   "Conversation update delayed · {time}": "대화 업데이트 지연 · {time}",
   "Updates paused — waiting for the agent's next activity": "업데이트 일시 중지 — 에이전트의 다음 활동을 기다리는 중",
   "Grok chat is unavailable. Open Terminal to see activity and tool calls.": "Grok 채팅을 사용할 수 없습니다. 터미널을 열어 작업 상태와 도구 호출을 확인하세요.",
