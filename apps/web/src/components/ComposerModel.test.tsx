@@ -8,6 +8,8 @@ import { openPage, type Page } from "../lib/page.fixture.ts";
 import { PaneShownContext } from "../lib/paneSubmitContext.ts";
 import { SettingsProvider } from "../lib/settings.ts";
 import { CHANGE_DEADLINE_MS, ModelSwitch, reportedModelName, rowNames, usePaneModel } from "./ComposerModel.tsx";
+import { useComposerUsage } from "./ComposerStatus.tsx";
+import * as usageLib from "../lib/usage.ts";
 
 const PANE = "w9:p1";
 const NINE = ["Opus 5.5", "Sonnet 5", "Haiku 5", "Opus 5", "Sonnet 4.8", "Opus 4.7", "Haiku 4.6", "Sonnet 4.6", "Opus 4.5"].map((label) => ({ id: label.toLowerCase().replaceAll(" ", "-"), label }));
@@ -642,6 +644,22 @@ describe("the composer's model switch", () => {
     await press(pill());
     await until(() => menu() !== null);
     expect(all(".composer-model-account").map((note) => note.textContent)).toEqual(["Account: me@example.comStart a new chat to switch account"]);
+  });
+
+  it("names the account without a meter on a phone, and counts no record-only account as a sign-in", async () => {
+    const row = (key: string, extra: object = {}) => ({ id: "claude", key, account: `${key}@example.com`, plan: null, problem: null, checked_at: null, windows: [], ...extra });
+    let providers = [row("claude:a"), row("claude:b")];
+    spyOn(usageLib, "useUsage").mockImplementation(() => ({ report: { server_time: new Date().toISOString(), providers }, loading: false, refresh: () => {}, sourceStatus: { kind: "local" } }) as never);
+    const settings = { usageOrder: [], usageHidden: [], usageSort: "manual", usageGlance: "session", usageCount: "used", usageSource: "" } as never;
+    function Told({ meterShown }: { meterShown: boolean }) {
+      const meter = useComposerUsage(true, "claude", undefined, settings, "en", false, "claude:a", meterShown);
+      return <p className="told">{`${meter.usageAccount ?? "none"} ${meter.usage === undefined ? "no meter" : "meter"}`}</p>;
+    }
+    await page.render(<SettingsProvider><Told meterShown={false} /></SettingsProvider>);
+    expect(page.one(".told").textContent).toBe("claude:a@example.com no meter");
+    providers = [row("claude:a"), row("claude:b", { recorded: { by: "omp", signed_in: false } })];
+    await page.render(<SettingsProvider><Told meterShown /></SettingsProvider>);
+    expect(page.one(".told").textContent).toBe("none meter");
   });
 
   it("tells no account where none is known", async () => {
