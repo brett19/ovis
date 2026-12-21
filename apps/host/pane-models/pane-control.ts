@@ -159,7 +159,7 @@ const claudeTerminalControl = (pane: HerdrPane, confirm: ConfirmModelSwitch | un
       // before its first turn Claude has no transcript: its screen (header, result of /effort) is what it reports then
       if (!(error instanceof ConversationReadPending)) throw error;
       const listed = await claudeModelList();
-      const screen = listed && claudeScreenSetting((await paneRead({ paneId: pane.pane_id, source: "visible", format: "text" })).text, listed);
+      const screen = listed && claudeScreenSetting((await paneRead({ paneId: pane.pane_id, source: "detection", format: "text" })).text, listed);
       if (!screen) throw error;
       return { ...screen, process: null, conversation: null };
     }

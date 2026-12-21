@@ -265,6 +265,16 @@ describe("a pane's model controls, as each agent offers them (today's paths, kep
     expect(sent).toEqual(["/model m2"]);
   });
 
+  it("reads a fresh Claude's model and effort from its live screen, not from a scrolled view", async () => {
+    const paneId = freshPane();
+    panes({ [paneId]: { agent: "claude" } });
+    claudeTerminal(() => { throw new conversation.ConversationReadPending(); }, () => {});
+    spy(herdr, "paneRead", (async ({ source }: { source: string }) => ({
+      text: source !== "detection" ? "" : " ▐▛███▛█   Claude Code v2.1.353\n▝▜██████▀  m1 with medium effort · Claude Team\n❯",
+    })) as unknown as typeof herdr.paneRead);
+    expect((await json(await route(paneId))).body["current"]).toEqual({ model: "m1", effort: "medium" });
+  });
+
   it("requires fresh Claude history at the write gate even when the last read succeeded", async () => {
     const paneId = freshPane();
     panes({ [paneId]: { agent: "claude" } });
