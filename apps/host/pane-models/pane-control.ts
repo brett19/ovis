@@ -26,10 +26,9 @@ import { selectedPane as paneGet } from "../agents/claude/claude-selection.ts";
 import { ovisWriter, type Writer, admitted, inputController } from "../terminal/input-ledger.ts";
 import { samePaneSession } from "../../../packages/protocol/live-session.ts";
 import type { HerdrPane } from "../../../packages/protocol/protocol.ts";
-import type { PaneModelSelection } from "../../../packages/protocol/pane-model.ts";
 import { agyModelControl, agyModelList } from "./agy-model.ts";
 import { claudeModelControl, claudeModelList, claudeScreenSetting } from "./claude-model.ts";
-import type { TypedModelSources } from "./typed-model.ts";
+import type { ReportedSelection, TypedModelSources } from "./typed-model.ts";
 import { CHOICE_LOST, ModelChangeFailed, offersChange, type ModelControl } from "../agents/common/model-control.ts";
 import { omoModelControl } from "./omo-model.ts";
 import { piModelControl } from "./pi-model.ts";
@@ -77,7 +76,7 @@ type ConfirmModelSwitch = (paneId: string, label: string, card: string | null) =
  * What a typed control reads of its pane each time: what the agent reports, the process it reports for where the
  * terminal's own pid does not tell it apart, and the conversation it shows (null: none yet).
  */
-interface Look extends PaneModelSelection { process: string | null; conversation: string | null }
+interface Look extends ReportedSelection { process: string | null; conversation: string | null }
 
 interface Typed {
   readonly agent: "claude" | "agy";
@@ -151,6 +150,8 @@ async function typedTerminalControl(pane: HerdrPane, typed: Typed): Promise<Mode
 
 const claudeTerminalControl = (pane: HerdrPane, confirm: ConfirmModelSwitch | undefined): Promise<ModelControl | null> => typedTerminalControl(pane, {
   agent: "claude",
+  // listed off the screen, a Claude shows no conversation yet: the line typed into it opens its first
+  takesFirst: true,
   look: async () => {
     try {
       const { metadata, history_id } = await paneConversation(pane.pane_id, undefined, { prompts: 1 });
@@ -161,7 +162,8 @@ const claudeTerminalControl = (pane: HerdrPane, confirm: ConfirmModelSwitch | un
       const listed = await claudeModelList();
       const screen = listed && claudeScreenSetting((await paneRead({ paneId: pane.pane_id, source: "detection", format: "text" })).text, listed);
       if (!screen) throw error;
-      return { ...screen, process: null, conversation: null };
+      const { results, ...shown } = screen;
+      return { ...shown, screen: { model: true, effort: true, results }, process: null, conversation: null };
     }
   },
   control: ({ shows, ...sources }) => claudeModelControl({

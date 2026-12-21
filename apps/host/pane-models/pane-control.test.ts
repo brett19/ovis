@@ -275,6 +275,39 @@ describe("a pane's model controls, as each agent offers them (today's paths, kep
     expect((await json(await route(paneId))).body["current"]).toEqual({ model: "m1", effort: "medium" });
   });
 
+  it("types an effort pick the fresh Claude's header already names, and confirms it by its new result", async () => {
+    const paneId = freshPane();
+    panes({ [paneId]: { agent: "claude" } });
+    const sent: string[] = [];
+    let set = "";
+    claudeTerminal(() => { throw new conversation.ConversationReadPending(); }, text => { sent.push(text); set = "\n❯ /effort medium\n  ⎿  Set effort level to medium (saved)"; });
+    spy(herdr, "paneRead", (async () => ({ text: ` ▐▛███▛█   Claude Code v2.1.353\n▝▜██████▀  m1 with medium effort · Claude Team${set}\n❯` })) as unknown as typeof herdr.paneRead);
+    spy(claude, "claudeModelList", async () => [{ value: "m1", resolvedModel: "m1", supportedEffortLevels: ["medium", "high"] }]);
+    const binding = (await json(await route(paneId))).body["binding"];
+    expect(await json(await route(paneId, { binding, effort: "medium" }))).toMatchObject({ status: 200, body: { applied: true } });
+    expect(sent).toEqual(["/effort medium"]);
+  });
+
+  it("answers an applied pick when the line it typed opened the fresh Claude's transcript", async () => {
+    const paneId = freshPane();
+    panes({ [paneId]: { agent: "claude" } });
+    const sent: string[] = [];
+    let set = "";
+    claudeTerminal(() => {
+      if (sent.length === 0) throw new conversation.ConversationReadPending();
+      return { model: "m1", history: "first" };
+    }, text => { sent.push(text); set = "\n❯ /effort high\n  ⎿  Set effort level to high (saved)"; });
+    spy(conversation, "paneConversation", async () => {
+      if (sent.length === 0) throw new conversation.ConversationReadPending();
+      return { metadata: { model: "m1", reasoning_effort: "high" }, history_id: "first", source: "claude-transcript", turns: [], cursor: null, version: "1" };
+    });
+    spy(claude, "claudeModelList", async () => [{ value: "m1", resolvedModel: "m1", supportedEffortLevels: ["medium", "high"] }]);
+    spy(herdr, "paneRead", (async () => ({ text: ` ▐▛███▛█   Claude Code v2.1.353\n▝▜██████▀  m1 with medium effort · Claude Team${set}\n❯` })) as unknown as typeof herdr.paneRead);
+    const binding = (await json(await route(paneId))).body["binding"];
+    expect(await json(await route(paneId, { binding, effort: "high" }))).toMatchObject({ status: 200, body: { applied: true, current: { effort: "high" } } });
+    expect(sent).toEqual(["/effort high"]);
+  });
+
   it("requires fresh Claude history at the write gate even when the last read succeeded", async () => {
     const paneId = freshPane();
     panes({ [paneId]: { agent: "claude" } });
