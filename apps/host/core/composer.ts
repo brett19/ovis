@@ -656,7 +656,8 @@ export async function claudeInputReady(paneId: string, cols: number | undefined,
   return claudeRestoredDraft(screen, colors, expected.pasted, true) !== null
     // No verified colours (no colour frame in yet after a restart, or a working Claude redrawing between the reads): the
     // plain rows spelling exactly this paste prove it as well. Refusing here withheld the Enter of a valid first send.
-    || (colors === null && claudeBoxSpells(screen, expected.pasted))
+    // Not for a later Send it: without colours a grey suggestion reads like typed words.
+    || (!expected.withheld && colors === null && claudeBoxSpells(screen, expected.pasted))
     // A later paste can have the same line count. Only the initial Enter may use the folded placeholder.
     || (!expected.withheld && claudeFoldedPasteMatches(screen, expected.pasted));
 }

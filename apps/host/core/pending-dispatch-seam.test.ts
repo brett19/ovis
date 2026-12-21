@@ -380,3 +380,15 @@ it("refuses a Send now over a box whose colours could not be verified as a draft
   expect(JSON.stringify(frames)).not.toContain("changed while it was read");
   expect(d.trace).not.toContain("keys Enter went");
 });
+
+it("presses a later Send it Enter only once the box colours are verified", async () => {
+  let cold = true;
+  pane({ agent: "claude", status: "idle", screen: claudeBox("sent later"), currentLifetime: () => "life", confirms: true,
+    read: (request, screen) => cold ? coldColours(request, screen) : screen });
+  spyOn(herdr, "paneScrollInfo").mockResolvedValue(null);
+  await foregroundChoice("p");
+  expect(await claudeInputReady("p", 60, { pasted: "sent later" })).toBe(true);
+  expect(await claudeInputReady("p", 60, { pasted: "sent later", withheld: true })).toBe(false);
+  cold = false;
+  expect(await claudeInputReady("p", 60, { pasted: "sent later", withheld: true })).toBe(true);
+});
