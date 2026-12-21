@@ -175,6 +175,18 @@ describe("waitingText", () => {
     } finally { forgetWaitingSends(key); }
   });
 
+  it("marks a send unanswered when a new pane's empty read never gets its transcript", () => {
+    const key = waitingKey("local", "new-pane-empty");
+    try {
+      restingSince(key, 100);
+      rememberWaitingSend(key, "first words", 105);
+      observeWaitingClock(key, undefined, 0, 120);
+      settleWaitingSends(key, [], 120, true);
+      markUnanswered(key, 105 + WAITING_SEND_MS);
+      expect(currentWaitingSends(key).map((send) => send.unanswered)).toEqual([true]);
+    } finally { forgetWaitingSends(key); }
+  });
+
   it("reads an in-place edit when the caller did not opt into immutable turns", () => {
     const key = waitingKey("local", "mutable");
     const turns = [user("first")];
