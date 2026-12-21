@@ -915,7 +915,7 @@ export const ChatView = memo(function ChatView({ paneId, presentationKey, finish
       {error !== null && !waiting && (errorStatus === 401
         ? <p className="chat-inline-state chat-inline-error" role="alert">{t("locked — the token gate is asking again")}</p>
         : <FailureLine action={t("Couldn't load the conversation")} failure={error} onRetry={retryRead} />)}
-      {refreshingCached && <p className="chat-inline-state chat-refreshing" role="status" aria-busy="true">{t("Refreshing…")}</p>}
+      {refreshingCached && error === null && connected && <p className="chat-inline-state chat-refreshing" role="status" aria-busy="true">{t("Refreshing…")}</p>}
       {loaded && !stale && error === null && connected && <ChatUpdating refresh={conversationRefresh} />}
       {stale && error === null && <p className="chat-inline-state" role="status">{t("Updates paused — waiting for the agent's next activity")}</p>}
       {loaded && error === null && agent === "grok" && state.source !== "conversation" && state.unavailable === undefined && <p className="chat-inline-state" role="status">{t("Grok chat is unavailable. Open Terminal to see activity and tool calls.")}</p>}
