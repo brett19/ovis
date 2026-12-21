@@ -327,6 +327,15 @@ it("never sends an agent-only message as raw input when submit is absent", async
   } finally { client.close(); }
 });
 
+it.each([[["submit"], false], [["submit", "agent-only"], true]] as const)("sends an if-supported message to a PC with %j, checked only where it can", async (features, checked) => {
+  const { client, socket } = ready([...features]);
+  try {
+    const sent = socket.next("submit");
+    void client.submit("w1:p1", "text", "text", false, "immediate", undefined, false, undefined, undefined, "if-supported");
+    expect((await sent).agent_only).toBe(checked ? true : undefined);
+  } finally { client.close(); }
+});
+
 it("ignores late, malformed and mismatched receipts while honoring a replayed copy from an older request", async () => {
   jest.useFakeTimers();
   const { client, socket } = ready(["submit", "pending-input"]);
