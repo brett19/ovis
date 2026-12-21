@@ -154,4 +154,6 @@ export const TERMINAL_KO: Record<string, string> = {
   "Copy all": "전체 복사",
   "Selection start": "선택 시작",
   "Selection end": "선택 끝",
+  "Setup choice waiting": "설정 선택 대기 중",
+  "Show in chat": "채팅에서 보기",
 };

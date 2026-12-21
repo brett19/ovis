@@ -154,4 +154,6 @@ export const TERMINAL_JA: Record<string, string> = {
   "Copy all": "すべてコピー",
   "Selection start": "選択の開始",
   "Selection end": "選択の終了",
+  "Setup choice waiting": "セットアップの選択が待機中",
+  "Show in chat": "チャットで表示",
 };

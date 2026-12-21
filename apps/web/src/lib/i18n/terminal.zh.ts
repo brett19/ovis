@@ -154,4 +154,6 @@ export const TERMINAL_ZH: Record<string, string> = {
   "Copy all": "全部复制",
   "Selection start": "选择起点",
   "Selection end": "选择终点",
+  "Setup choice waiting": "等待设置选择",
+  "Show in chat": "在聊天中显示",
 };

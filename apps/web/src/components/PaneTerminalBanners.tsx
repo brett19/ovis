@@ -87,12 +87,15 @@ export interface PaneTerminalBannersProps {
   onEndPeek?: ((peek: TerminalPeek) => void) | undefined;
   onOpenTerminal?: (() => void) | undefined;
   clipboardNote: string | null;
+  /** the agent shows a startup choice (first-run, sign-in, folder trust) its chat card answers */
+  setupWaiting?: boolean;
+  onShowChat?: (() => void) | undefined;
   /** the selection's row (Quote in message, Copy, Select text), drawn among the banners */
   selectionRow: ReactNode;
 }
 
 /** The terminal lens's status rows over the grid: what holds the pane, the connection, a peek, held input. */
-export function PaneTerminalBanners({ paneId, chatView, presented, shown, noticesDocked, held, observing, viewOnly, canTakeOver, onOpenHere, unsupported, outputError, reattachRef, inputError, setInputError, connected, connectedBefore, connectionShown, inputReady, ended, released, watching, idleView, resumeHeld = false, draft, sendDraft, discardDraft, secretActive, peek, autoPeek, onEndPeek, onOpenTerminal, clipboardNote, selectionRow }: PaneTerminalBannersProps) {
+export function PaneTerminalBanners({ paneId, chatView, presented, shown, noticesDocked, held, observing, viewOnly, canTakeOver, onOpenHere, unsupported, outputError, reattachRef, inputError, setInputError, connected, connectedBefore, connectionShown, inputReady, ended, released, watching, idleView, resumeHeld = false, draft, sendDraft, discardDraft, secretActive, peek, autoPeek, onEndPeek, onOpenTerminal, clipboardNote, selectionRow, setupWaiting = false, onShowChat }: PaneTerminalBannersProps) {
   const t = useT();
   return (
       <div className="terminal-banners">
@@ -103,6 +106,12 @@ export function PaneTerminalBanners({ paneId, chatView, presented, shown, notice
             {!observing && canTakeOver && (
                <button type="button" className="btn terminal-banner-action" title={t("Take this pane from another web app or terminal attach. That connection will close.")} onClick={() => { if (paneId !== null) onOpenHere(paneId); }}>{t("Open here")}</button>
             )}
+          </div>
+        )}
+        {paneId !== null && !chatView && setupWaiting && onShowChat && (
+          <div className="terminal-banner" role="status">
+            <span>{t("Setup choice waiting")}</span>
+            <button type="button" className="btn terminal-banner-action" onClick={onShowChat}>{t("Show in chat")}</button>
           </div>
         )}
         {paneId !== null && !chatView && unsupported && (
