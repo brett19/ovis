@@ -1,3 +1,4 @@
+import { FALLBACK_ENTER_WITHHELD_MESSAGE } from "../../../packages/protocol/submit-outcome.ts";
 import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, it, jest, setSystemTime, spyOn } from "bun:test";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
@@ -2225,7 +2226,8 @@ describe("a /loop wakeup that fires at a Claude pane herdr reads at rest (#3494)
       await submit(14, "now");
       await flush();
       expect(writes).toEqual(["paste \u001b[200~now\u001b[201~"]);
-      expect(results()).toMatchObject([{ id: 14, ok: false, code: "submit_changed" }]);
+      // the paste sits in Claude's box, its Enter never written: said as a withheld Enter (Send it), not "check the terminal"
+      expect(results()).toMatchObject([{ id: 14, ok: false, code: "submit_partial", message: FALLBACK_ENTER_WITHHELD_MESSAGE }]);
       expect(waiting()).toEqual([]);
       rests(h, told);
       await submit(16, "after");
@@ -2309,13 +2311,14 @@ describe("a /loop wakeup that fires at a Claude pane herdr reads at rest (#3494)
       expect(fired.yet).toBe(true);
       expect(writes).toEqual(["paste \u001b[200~late\u001b[201~"]);
       if (sent === "typed at once") {
-        expect(results()).toMatchObject([{ id: 20, ok: false, code: "submit_changed" }]);
+        expect(results()).toMatchObject([{ id: 20, ok: false, code: "submit_partial", message: FALLBACK_ENTER_WITHHELD_MESSAGE }]);
         expect(waiting()).toEqual([]);
       } else expect(waiting()).toEqual(["uncertain"]);
     });
 
     it.each((["queued behind a turn", "typed at once"] as const).flatMap((sent) => HERDR.flatMap((word) => ([
-      { sent, ...word, only: false, whose: "a message", left: "submit_changed" },
+      // typed at once, its paste left in Claude's box with no Enter is a withheld Enter (Send it); a queued row stays uncertain
+      { sent, ...word, only: false, whose: "a message", left: sent === "typed at once" ? "submit_partial" : "submit_changed" },
       { sent, ...word, only: true, whose: "a message for an agent alone", left: "pasted_not_sent" },
     ] as const))))(
       "sends no Enter for $whose $sent when the wakeup fires while its Enter's connection to herdr is being made ($herdr)", async ({ sent, told, only, left }) => {
@@ -2561,7 +2564,7 @@ describe("a /loop wakeup that fires at a Claude pane herdr reads at rest (#3494)
         expect(steps.filter(step => step !== "processes" && step !== "screen").slice(-3)).toEqual(["hold read now", "keys", "hold read now"]);
         expect(steps.slice(steps.lastIndexOf("keys") + 1)).toContain("screen");
         expect(writes).toEqual(["paste \u001b[200~last\u001b[201~"]);
-        expect(results()).toMatchObject([{ id: 35, ok: false, code: "submit_changed" }]);
+        expect(results()).toMatchObject([{ id: 35, ok: false, code: "submit_partial", message: FALLBACK_ENTER_WITHHELD_MESSAGE }]);
         expect(waiting()).toEqual([]);
       });
     });

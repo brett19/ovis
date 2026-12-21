@@ -25,7 +25,7 @@ import type { PendingInputs, PendingIdentity } from "../panes/pending-input.ts";
 import { copilotAfterPaste, nativeQueueInput } from "./native-queue.ts";
 import { piFollowUpKey } from "../agents/pi/pi-keys.ts";
 import { isQueueAgent, NATIVE_QUEUE_KEYS } from "../../../packages/protocol/submit.ts";
-import { AGENT_INPUT_DRAFT_MESSAGE, NO_AGENT_MESSAGE, PASTED_NOT_SENT_MESSAGE } from "../../../packages/protocol/submit-outcome.ts";
+import { AGENT_INPUT_DRAFT_MESSAGE, FALLBACK_ENTER_WITHHELD_MESSAGE, NO_AGENT_MESSAGE, PASTED_NOT_SENT_MESSAGE } from "../../../packages/protocol/submit-outcome.ts";
 import type { PiReceiptCapacity, PiDeliveryAnchor, PiReceiptReservation } from "../agents/pi/pi-delivery.ts";
 import type { CodexDeliveries, CodexDeliveryAnchor } from "../agents/codex/codex-delivery.ts";
 import { WINDOWS_CTRL_ENTER } from "../../../packages/protocol/herdr-input.ts";
@@ -110,6 +110,10 @@ export function createPendingTextDispatch({ messageWriter, options, lastTyped, q
       }
     } : undefined;
     let wrote = false;
+    // the Enter's write let through (its guard said yes): until then a paste typed above sits in the box, unsent
+    let pressed = false;
+    // this delivery's paste into Claude Code's box, for a Send it (WithheldEnterError) when its Enter is withheld
+    let pastedClaude: { identity: PendingIdentity; pasted: string } | undefined;
     // a message for an agent alone pasted and then refused its Enter (#511): its text may sit in the input line, so it is
     // held for the user and never pasted again automatically
     let stranded = false;
@@ -251,8 +255,22 @@ export function createPendingTextDispatch({ messageWriter, options, lastTyped, q
       }
       // a draft typed in the terminal is the user's: the paste would join it and the Enter send both (#609).
       // The box is the live screen's; only the viewport read tells Claude's grey text from a draft.
-      if (context.identity.agent === "claude") await freeClaudeBox(writer, paneId, context.working, () => authorizePending(owner, paneId, lease), arrivedAt + (options.submitDeadlineMs ?? SUBMIT_DEADLINE_MS), automatic || queued, undefined, claude)
-        .catch((error: unknown) => { throw error instanceof InputDraftError ? new InputDraftError(error.draft, context.identity, error.box, error.message) : error; });
+      // A user's Send whose words Claude's box already holds exactly (an earlier send's paste whose Enter was withheld, or
+      // the same words typed there): Enter alone submits them. Pasting again would double them; refusing leaves a trap.
+      let boxHolds = false;
+      if (context.identity.agent === "claude") {
+        // Only where Enter sends what the box shows: after a typed `/` the command menu runs what it highlights, after a
+        // trailing `@file` its suggestions may be open, and after a trailing backslash Enter adds a line
+        const trimmed = sent.trim();
+        const mine = claude && !automatic && !trimmed.startsWith("/") && closeMention(trimmed) === trimmed
+          && closeBackslash("claude", trimmed) === trimmed ? closeMention(sent) : undefined;
+        boxHolds = await freeClaudeBox(writer, paneId, context.working, () => authorizePending(owner, paneId, lease), arrivedAt + (options.submitDeadlineMs ?? SUBMIT_DEADLINE_MS), automatic || queued, undefined, claude, false, mine)
+          .catch((error: unknown) => { throw error instanceof InputDraftError ? new InputDraftError(error.draft, context.identity, error.box, error.message) : error; });
+        // read once more as the Enter's own confirm will: the same words, still there
+        if (boxHolds && !await claudeInputReady(paneId, lease.cols(), { same: mine! })) {
+          throw new InputDraftError(null, context.identity, null, "Claude Code's input box in the terminal changed while it was read. Check it before sending again.");
+        }
+      }
       else if (context.identity.agent === "hermes") context.screen = await freeHermesInput(paneId, context.identity);
       else await freeAgentInput(paneId, agent, context.identity, identity.requireEmptyCodexEditor ? "queue" : undefined);
       const input = native || (automatic && (agent === "grok" || agent === "agy" || agent === "opencode" || agent === "copilot" || agent === "gemini"))
@@ -331,7 +349,7 @@ export function createPendingTextDispatch({ messageWriter, options, lastTyped, q
         }
         : undefined;
       const confirm = (pasted: boolean, pane?: HerdrPane) => claude
-        ? () => claude.confirm(() => claudeInputReady(paneId, lease.cols(), pasted ? { pasted: closeMention(sent) } : undefined)).catch(() => false)
+        ? () => claude.confirm(() => claudeInputReady(paneId, lease.cols(), !pasted ? undefined : boxHolds ? { same: closeMention(sent) } : { pasted: closeMention(sent) })).catch(() => false)
         : confirmCodex ?? confirmPi ?? confirmAgy ?? confirmFor(pane);
       // asked by the first write too, as herdr's connection opens: one that opened past the deadline types nothing.
       // Once something is typed, the rest of the message and its Enter go.
@@ -343,7 +361,9 @@ export function createPendingTextDispatch({ messageWriter, options, lastTyped, q
         if (!inTime()) throw new HerdrError("submit_timeout", "The pending message waited too long; nothing was typed");
       };
       // Keep the final key here so a disconnect, pane switch or new menu can cancel it.
-      if (command && skills.length > 0) {
+      if (boxHolds) {
+        // nothing typed: the box holds the message, and only its Enter goes below
+      } else if (command && skills.length > 0) {
         const typing = (): boolean => allowed() && (wrote || inTime());
         // typed once a write's guard lets it go, as composer.ts counts it: typeWithSkills also asks `typing` before any write
         const io = herdrSkillAttachIo(paneId, writer);
@@ -386,6 +406,8 @@ export function createPendingTextDispatch({ messageWriter, options, lastTyped, q
           throw error;
         });
         wrote = true;
+        // a chat Send (no queued row behind it): its composer answers a withheld Enter with Send it
+        if (claude && !automatic && nativeItem === undefined) pastedClaude = { identity: context.identity, pasted: closeMention(sent) };
         if (target?.startsWith("unwritten:agy:")) identity.agyPasted = closeMention(sent);
       }
       // fixed wait: the TUI takes the paste before its Enter, which arriving with it could read as a newline
@@ -458,10 +480,11 @@ export function createPendingTextDispatch({ messageWriter, options, lastTyped, q
       const keys = native && working && input !== "enter" ? (agent === "pi" ? [piFollowUpKey(lease.windows === true, { agentDir: identity.piSession?.agentDir })] : [...NATIVE_QUEUE_KEYS[agent]]) : [steeringClaude ? "ctrl+enter" : "Enter"];
       const enterTarget = claude ? withFinalConfirm(writer, confirm(true, beforeEnter.pane)) : { writer, confirm: confirm(true, beforeEnter.pane) };
       await (steeringClaude && lease.windows === true
-        ? inputController.sendText(enterTarget.writer, paneId, WINDOWS_CTRL_ENTER, { confirm: enterTarget.confirm, guard: () => allowed() && !(refused = resumed()) })
+        ? inputController.sendText(enterTarget.writer, paneId, WINDOWS_CTRL_ENTER, { confirm: enterTarget.confirm, guard: () => allowed() && !(refused = resumed()) && (pressed = wrote = true) })
         : inputController.sendKeys(enterTarget.writer, paneId, keys, { confirm: enterTarget.confirm, guard: () => {
           if (!allowed() || (refused = resumed())) return false;
           if (agyAnchor) checkAgyDeliveryStart(agyAnchor);
+          pressed = wrote = true;
           return true;
         } }))
         .catch((error: unknown) => {
@@ -587,6 +610,11 @@ export function createPendingTextDispatch({ messageWriter, options, lastTyped, q
       watch?.cancel();
       if (wrote) row.uncertain?.();
       if (stranded) return { ok: false, code: "pasted_not_sent", message: PASTED_NOT_SENT_MESSAGE };
+      // Claude's box took the paste and its Enter never went (refused before its write: a confirm that could not read the
+      // box, a selection read that moved): the message sits there unsent. Said so, with Send it and Take it back, as the
+      // immediate path's WithheldEnterError does, never "check the terminal before sending again", whose second Send
+      // found the paste and was refused or doubled it.
+      if (pastedClaude && !pressed) return { ok: false, code: "submit_partial", message: FALLBACK_ENTER_WITHHELD_MESSAGE, withheld: pastedClaude };
       const fault = error instanceof HerdrError && error.code === "submit_changed" ? pendingFault(error, options.herdrFailure)
         : wrote ? { code: "submit_changed", message: "Pending-message delivery could not be confirmed. Check the terminal before sending again." } : pendingFault(error, options.herdrFailure);
       const unannounced = !wrote && error instanceof CodexOwnScreenRefusal;

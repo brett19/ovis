@@ -27,7 +27,7 @@ import { commandDataRoute, sendCommandAsData } from "../panes/command-data-send.
 import { processStartedAt } from "../platform/process-start.ts";
 import { isOmpProcess, ompLoadsIntegration } from "../agents/omp/omp.ts";
 import { processEnviron } from "../platform/process-env.ts";
-import { CLAUDE_CLEAR_INPUT_KEYS, claudeBoxRows, claudeClearableDraft, claudeDraftRows, claudeFoldedPasteMatches, claudeInputBoxContent, claudeInputDraft, isClaudeHeld, foldedPlaceholder, claudeInputEmpty, claudeRestoredDraft, claudeRewindOpen, claudeSendAnywayBox, claudeSendAnywayMatches, historyEndShowsLive, sameAnsiBottom, samePlainBottom, viewportShowsLive } from "../agents/claude/claude-input.ts";
+import { CLAUDE_CLEAR_INPUT_KEYS, claudeBoxRows, claudeBoxSpells, claudeClearableDraft, claudeDraftRows, claudeFoldedPasteMatches, claudeInputBoxContent, claudeInputDraft, isClaudeHeld, foldedPlaceholder, claudeInputEmpty, withoutIdePill, claudeRestoredDraft, claudeRewindOpen, claudeSendAnywayBox, claudeSendAnywayMatches, historyEndShowsLive, sameAnsiBottom, samePlainBottom, viewportShowsLive } from "../agents/claude/claude-input.ts";
 import { hermesInputDraft } from "../agents/hermes/hermes-input.ts";
 import { bindCommandProcess, heldCandidate, lastChatSubmitted, noteCommandEvidence, noteSubmitted, prepareCommandSend } from "../panes/command-sends.ts";
 import { codexQuestionsCollapsed, parseInteractivePrompt } from "../panes/prompt-read.ts";
@@ -348,6 +348,40 @@ export async function codexBoxHolds(paneId: string, message: string): Promise<"m
   return pasted !== null && Math.abs(Number(pasted[1]) - Array.from(message).length) <= CODEX_PASTE_COUNT_SLACK ? "mine" : "other";
 }
 
+const norm = (text: string): string => text.replace(/[\s\u00a0]+/g, " ").trim();
+
+/**
+ * Whether Codex's input box holds exactly `message` and nothing else (whitespace aside), as its plain text read shows
+ * it: a paste an earlier send left there with its Enter withheld, or the same words typed. Unlike codexBoxHolds, which
+ * judges a box after this send's own paste, no prefix and no `[Pasted Content]` placeholder counts: either could hide
+ * other text. One of Codex's own screens, or no row read, is false.
+ */
+export async function codexBoxHoldsExactly(paneId: string, message: string): Promise<boolean> {
+  const live = (await paneRead({ paneId, source: "detection", format: "text" })).text;
+  if (codexOwnScreenOpen(live)) return false;
+  const typed: ScreenCell[] = [];
+  if (codexInputRow(screenFromAnsi(live), typed) !== "draft") return false;
+  // `typed` is the `›` row alone: a draft that goes on in rows under it (a newline, or a wrap) would take the Enter whole.
+  // Only a one-row box counts, whose next filled row is Codex's model and folder line, the screen's last
+  const rows = live.split(/\r?\n/u).map((row) => row.trimEnd());
+  const at = findLastIndex(rows, (row) => /^[›»](?: |$)/u.test(row) && !/^[›»] \d+\./u.test(row));
+  const below = rows.slice(at + 1).filter((row) => row.trim() !== "");
+  if (at < 0 || below.length !== 1 || !/^ {2}\S.* · /u.test(below[0]!)) return false;
+  const shown = norm(typed.map((cell) => cell.char).join(""));
+  return shown !== "" && !/^\[Pasted Content \d+ chars\]/.test(shown) && shown === norm(message);
+}
+
+/**
+ * codexBoxHoldsExactly, with the words the user's own: a coloured read of the live screen shows them typed, never Codex's
+ * dim placeholder of the same words. A read without colour cannot tell, and is false.
+ */
+async function codexBoxHoldsTyped(paneId: string, message: string): Promise<boolean> {
+  const colors = (await paneRead({ paneId, source: "visible", format: "ansi" })).text;
+  const live = (await paneRead({ paneId, source: "detection", format: "text" })).text;
+  return drawsColour(colors) && showsLive(colors, live) && typedDraft("codex", screenFromAnsi(colors))
+    && codexBoxHoldsExactly(paneId, message);
+}
+
 const AGENT_BOX_READS = 3;
 
 /**
@@ -400,6 +434,19 @@ async function freeAgentPicker(paneId: string, agent: string): Promise<string> {
  * Claude's own PID record, which says what it waits on: nothing is typed into it either, by the first read or the last.
  */
 export async function claudeBoxReads(paneId: string): Promise<[string, string | null]> {
+  let reads = await claudeBoxReadsOnce(paneId);
+  // A box drawn with text but no verified colours (a colour frame not in yet, right after a restart or a pane switch) is
+  // read again before it is called a draft: Claude's grey placeholder or suggestion reads the same as typed words without them.
+  for (let again = 0; again < CLAUDE_BOX_REREADS && reads[1] === null && claudeInputDraft(reads[0], null); again++) {
+    await Bun.sleep(CLAUDE_BOX_REREAD_MS);
+    reads = await claudeBoxReadsOnce(paneId);
+  }
+  return reads;
+}
+const CLAUDE_BOX_REREADS = 2;
+const CLAUDE_BOX_REREAD_MS = 150;
+
+async function claudeBoxReadsOnce(paneId: string): Promise<[string, string | null]> {
   const before = (await paneRead({ paneId, source: "detection", format: "text" })).text;
   if (claudeRewindOpen(before)) throw new HerdrError("rewind_dialog_open", CLAUDE_REWIND_OPEN_MESSAGE);
   await refuseClaudeDialog(paneId, before);
@@ -489,13 +536,15 @@ export const CLAUDE_DIALOG_WAIT_MS = 10 * 60_000;
  * send's own (a queued message's pending writer, a composer send's connection).
  */
 export async function freeClaudeBox(writer: Writer, paneId: string, working: boolean, authorize: () => void, deadline: number, automatic = false, sent = lastChatSubmitted(paneId),
-  target = localClaude("claude") ? claudeWriteTarget(paneId, claudeGeneration(paneId)) : undefined, withheld = false): Promise<void> {
+  target = localClaude("claude") ? claudeWriteTarget(paneId, claudeGeneration(paneId)) : undefined, withheld = false, mine?: string): Promise<boolean> {
   let refused: unknown;
   const allowed = (): boolean => { try { authorize(); return target?.current() !== false; } catch (error) { refused = error; return false; } };
   const writerRefusal = () => writer.kind === "ovis" ? writer.targetGuard?.refusal?.() : undefined;
   const refusal = (error: unknown): never => { throw refused ?? writerRefusal() ?? error; };
   const [live, colors] = await claudeBoxReads(paneId);
-  if (!claudeInputDraft(live, colors)) return;
+  if (!claudeInputDraft(live, colors)) return false;
+  // `mine`: the box already holds exactly the message being sent, which its Enter alone submits (the caller confirms it)
+  if (mine !== undefined && colors !== null && claudeBoxHoldsMessage(live, mine)) return true;
   const box = claudeDraftRows(live);
   const typed = claudeRestoredDraft(live, colors, sent, true) !== null;
   if (box === null || working || automatic || (!typed && (withheld || !await restoredPaste(paneId, live, sent)))) {
@@ -520,6 +569,7 @@ export async function freeClaudeBox(writer: Writer, paneId: string, working: boo
   // fixed wait: the box redraws after the two Esc presses before it reads empty
   await Bun.sleep(RESTORED_CLEAR_SETTLE_MS);
   if (claudeInputDraft(...await claudeBoxReads(paneId))) throw new HerdrError("input_draft", CLAUDE_INPUT_DRAFT_MESSAGE);
+  return false;
 }
 
 async function visibleClaudePrompt(paneId: string, screen: string): Promise<boolean> {
@@ -539,12 +589,44 @@ async function claudeInputFault(pane: HerdrPane): Promise<HerdrError | undefined
 }
 
 /** `withheld`: the paste must still be there, as Send it and Take it back require; an empty box is not ready for them */
-type ClaudeInput = { restored: string } | { box: string } | { clear: string } | { pasted: string; over?: string | null | undefined; withheld?: true };
+type ClaudeInput = { same: string } | { restored: string } | { box: string } | { clear: string } | { pasted: string; over?: string | null | undefined; withheld?: true };
 
 /** Whitespace that ends a paste is cut from the row that shows it: hc's text read drops it at the row's end. */
 const rowEndTrimmed = (pasted: string): string | undefined => {
   const trimmed = pasted.trimEnd();
   return trimmed === pasted ? undefined : trimmed;
+};
+
+/**
+ * Whether the words in Claude Code's input box are exactly `message`'s: typed there, or pasted by an earlier send. Runs
+ * of whitespace count as one space, and a row break as a space, as the box shows them; a word Claude's margin broke
+ * across rows is read by claudeBoxSpells, which knows its wraps. Words joined or split ("foo bar" for "foobar"), a
+ * paste placeholder, bash mode, a clipped box and any other or longer text are false. The plain read alone cannot tell
+ * Claude's grey suggestion: callers also require claudeInputDraft of a coloured read.
+ */
+export function claudeBoxHoldsMessage(live: string, message: string): boolean {
+  const words = (text: string): string => text.replace(/[\s\u00a0]+/gu, " ").trim();
+  const box = claudeInputBoxContent(live);
+  if (box === null || !box.startsWith("❯") || words(message) === "") return false;
+  const shown = withoutIdePill(box.slice(1));
+  if (foldedPlaceholder(shown, true)) return false;
+  return words(shown) === words(message) || claudeBoxSpells(live, message);
+}
+
+/** The box holds `message`'s words as the user's own: a draft in a read whose colours were verified, never a grey suggestion. */
+const claudeBoxHoldsUsers = (live: string, colors: string | null, message: string): boolean =>
+  colors !== null && claudeInputDraft(live, colors) && claudeBoxHoldsMessage(live, message);
+
+/**
+ * Whether a message may go by Enter alone over text already in Claude Code's box. A command would go with no record of
+ * it (prepareCommandSend comes later), and a trailing `@file` typed there may have its suggestions open, where Enter
+ * picks the file (closeMention); the text read drops the space that would have closed them. After a trailing backslash
+ * Claude's Enter adds a line instead of sending (closeBackslash).
+ */
+const enterAloneSends = (pane: HerdrPane | null | undefined, message: string): boolean => {
+  const trimmed = message.trim();
+  return !trimmed.startsWith("/") && closeMention(trimmed) === trimmed
+    && closeBackslash("claude", trimmed) === trimmed && !(pane && prepareCommandSend(pane, message));
 };
 
 export async function claudeInputReady(paneId: string, cols: number | undefined, expected?: ClaudeInput, requireBox = false): Promise<boolean> {
@@ -562,6 +644,7 @@ export async function claudeInputReady(paneId: string, cols: number | undefined,
       || (trimmedPasted !== undefined && claudeClearableDraft(screen, colors) === trimmedPasted)))) return false;
   if (requireBox && !await visibleClaudePrompt(paneId, screen)) return false;
   const draft = claudeInputDraft(screen, colors);
+  if (expected && "same" in expected) return claudeBoxHoldsUsers(screen, colors, expected.same);
   if (expected && "clear" in expected) return claudeClearableDraft(screen, colors) === expected.clear;
   if (expected && "restored" in expected) return draft && colors !== null && claudeDraftRows(screen) === expected.restored;
   if (expected && "box" in expected) return draft && claudeDraftRows(screen) === expected.box;
@@ -571,6 +654,9 @@ export async function claudeInputReady(paneId: string, cols: number | undefined,
   if (!draft) return !expected || (!("withheld" in expected && expected.withheld) && (claudeInputBoxContent(screen) ?? "❯") === "❯");
   if (!expected) return false;
   return claudeRestoredDraft(screen, colors, expected.pasted, true) !== null
+    // No verified colours (no colour frame in yet after a restart, or a working Claude redrawing between the reads): the
+    // plain rows spelling exactly this paste prove it as well. Refusing here withheld the Enter of a valid first send.
+    || (colors === null && claudeBoxSpells(screen, expected.pasted))
     // A later paste can have the same line count. Only the initial Enter may use the folded placeholder.
     || (!expected.withheld && claudeFoldedPasteMatches(screen, expected.pasted));
 }
@@ -895,6 +981,22 @@ export function createSubmitText({ currentLifetime, options, lastTyped, attachme
           noteSubmitted(paneId, pasted, undefined, sentAt);
           return;
         }
+        if (claude && !sendAnyway && clearDraft === undefined && target && enterAloneSends(pane, text)) {
+          // The terminal box already holds exactly this message (a paste an earlier send left, or text typed there): submit
+          // it with Enter, never type it twice and never warn about it. Anything else in the box falls through to the
+          // refusal below.
+          if (claudeBoxHoldsUsers(...await claudeBoxReads(paneId), text)) {
+            inTime();
+            const holds = () => claudeInputReady(paneId, attachments.get(paneId)?.cols, { same: text });
+            if (await holds()) {
+              const enter = withFinalConfirm(activeWriter, () => target.confirm(holds).catch(() => false));
+              const sentAt = Date.now();
+              await inputController.sendKeys(enter.writer, paneId, ["Enter"], { confirm: enter.confirm, guard: () => target.current() && mayType() });
+              noteSubmitted(paneId, text, undefined, sentAt);
+              return;
+            }
+          }
+        }
         if (claude && !sendAnyway) {
           if (clearDraft === undefined) {
             try {
@@ -1149,6 +1251,30 @@ export function createSubmitText({ currentLifetime, options, lastTyped, attachme
         // and what a person typed into the agent's own box, which the paste would join (Claude's and Hermes' were read
         // above): for Codex both on the same last read
         const boxAgent = pane && labelledClaude && !claude ? resolveAgent(pane, typingRoots(labelledClaude)).agent : agent;
+        // The box already holds exactly this message (an earlier send's paste whose Enter was withheld, or the same words
+        // typed there): Enter alone submits it. Pasting again would double it; refusing it as a draft left the user no way on.
+        if (pane && boxAgent === "codex" && !command && clearDraft === undefined && !sendAnyway && !fromTerminal
+          && await codexBoxHoldsTyped(paneId, closeMention(sentText))) {
+          inTime();
+          const sentAt = Date.now();
+          writeStarted = true;
+          // read again as the Enter is written, after every target check: words typed since would be sent with it
+          const boxStill = async (): Promise<boolean> => {
+            if (await codexBoxHoldsTyped(paneId, closeMention(sentText)).catch(() => false)) return true;
+            refused = new InputDraftError(null, identity ?? undefined, null, AGENT_INPUT_DRAFT_MESSAGE);
+            return false;
+          };
+          const guarded = activeWriter.kind === "ovis" && activeWriter.targetGuard?.confirm !== undefined;
+          const enter = withFinalConfirm(activeWriter, guarded || !codexTarget ? boxStill : async () => await confirmTarget() && await boxStill());
+          await inputController.sendKeys(enter.writer, paneId, ["Enter"], { guard: mayType, confirm: enter.confirm }).catch((error: unknown) => {
+            if (!refusedFirstWrite(error) && !(error instanceof HerdrError && error.code === "cancelled")) throw error;
+            writeStarted = false;
+            throw refused ?? writerRefusal() ?? error;
+          });
+          await confirmCodexEnter(sentText);
+          noteSubmitted(paneId, sentText, recorded(command), sentAt);
+          return;
+        }
         if (pane && !claude && !hermes && readsTypedDraft(boxAgent)) {
           await freeAgentInput(paneId, boxAgent, identity ?? undefined, boxAgent === "codex" ? "submit" : undefined);
           inTime();
