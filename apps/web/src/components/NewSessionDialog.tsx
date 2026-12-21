@@ -141,6 +141,9 @@ export function insertToken(text: string, at: number, token: string): { text: st
   return { text: `${head}${after}`.slice(0, MAX_COMPOSER_CHARS), caret: Math.min(head.length, MAX_COMPOSER_CHARS) };
 }
 
+/** how long a launch waits for the account list before it starts under the default */
+const ACCOUNT_WAIT_MS = 5_000;
+
 export function NewSessionDialog({ open, defaultCwd, tab = null, onClose, onPending, onCreated, machineName, prefill = null, onDraft, worktrees = [], onOpenPane, watching = false, groupKept }: NewSessionDialogProps) {
   const t = useT();
   const { settings, update: updateSettings } = useSettings();
@@ -170,6 +173,8 @@ export function NewSessionDialog({ open, defaultCwd, tab = null, onClose, onPend
   const [accounts, setAccounts] = useState<{ key: string; label: string | null }[]>([]);
   const [account, setAccount] = useState("");
   const accountPicked = useRef(false);
+  // the list is still on its way and an account is remembered: a Claude launch waits for it, up to ACCOUNT_WAIT_MS
+  const [accountAwaited, setAccountAwaited] = useState(false);
   const [ultracode, setUltracode] = useState(false);
   const [prompt, setPrompt] = useState("");
   const cwdEdited = useRef(false);
@@ -264,6 +269,9 @@ export function NewSessionDialog({ open, defaultCwd, tab = null, onClose, onPend
     setAccounts([]);
     setAccount("");
     accountPicked.current = false;
+    const awaited = rememberedAccount(machineId) !== "";
+    setAccountAwaited(awaited);
+    const accountWait = awaited ? window.setTimeout(() => setAccountAwaited(false), ACCOUNT_WAIT_MS) : undefined;
     const cachedKinds = peekAgentKinds(machineId);
     if (cachedKinds !== null) setAgents(cachedKinds);
     let cancelled = false;
@@ -292,10 +300,14 @@ export function NewSessionDialog({ open, defaultCwd, tab = null, onClose, onPend
     void fetchAgentAccounts().then((listed) => {
       if (cancelled) return;
       setAccounts(listed.claude);
-      if (!accountPicked.current) setAccount(startingAccount(rememberedAccount(machineId), listed.claude));
-    }).catch(() => undefined);
+      // with fewer than two there is no picker to change it back with
+      if (!accountPicked.current && listed.claude.length > 1) setAccount(startingAccount(rememberedAccount(machineId), listed.claude));
+    }).catch(() => undefined).finally(() => {
+      if (!cancelled) setAccountAwaited(false);
+    });
     return () => {
       cancelled = true;
+      window.clearTimeout(accountWait);
     };
   }, [open]);
 
@@ -391,7 +403,8 @@ export function NewSessionDialog({ open, defaultCwd, tab = null, onClose, onPend
   const can = launchCapabilities(agentKind);
   const launched = dialogLaunch({ agent: agentKind, model, effort, ultracode, prompt: agentKind !== "" ? prompt : "", account }, modes);
   const fault = "fault" in launched ? launched.fault : null;
-  const launch = "fault" in launched ? null : launched;
+  const accountHeld = agentKind === "claude" && accountAwaited;
+  const launch = "fault" in launched || accountHeld ? null : launched;
   const suggestions = modelSuggestions(agentKind);
   const pickerHints = Object.fromEntries(agents.flatMap((agent) => {
     const takes = launchCapabilities(agent.kind);
@@ -1046,7 +1059,7 @@ export function NewSessionDialog({ open, defaultCwd, tab = null, onClose, onPend
       </UiDialogBody>
       <UiDialogFooter>
         <button type="button" className="btn btn-ghost" disabled={pending} onClick={cancelDialog}>{t("Cancel")}</button>
-        <button type="submit" className="btn btn-primary new-session-submit min-w-[5.5rem]" disabled={pending || refreshing || fault !== null || (!tab && sourceMode === "git" && (gitResolving || gitResolved === null || gitError !== null))}>
+        <button type="submit" className="btn btn-primary new-session-submit min-w-[5.5rem]" disabled={pending || refreshing || fault !== null || (createdPaneId === null && accountHeld) || (!tab && sourceMode === "git" && (gitResolving || gitResolved === null || gitError !== null))}>
           {t(pending
             ? "Starting…"
             : createdPaneId !== null

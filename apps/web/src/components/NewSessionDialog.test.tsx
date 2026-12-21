@@ -12,6 +12,7 @@ describe("NewSessionDialog", () => {
   // what the stubbed PC answers: the agents it offers and the Claude sign-ins it lists, and the last create request it got
   let agentsAnswer: unknown[] = [{ kind: "codex", label: "Codex" }];
   let accountsAnswer: unknown = {};
+  let accountsReply: (() => Promise<Response>) | null = null;
   let requests: { path: string; body: { agent?: { kind: string; args?: string[]; account?: string } } }[] = [];
   const HTMLElementBefore = Object.getOwnPropertyDescriptor(globalThis, "HTMLElement");
   const ResizeObserverBefore = Object.getOwnPropertyDescriptor(globalThis, "ResizeObserver");
@@ -35,13 +36,14 @@ describe("NewSessionDialog", () => {
     clearNewSessionDrafts();
     agentsAnswer = [{ kind: "codex", label: "Codex" }];
     accountsAnswer = {};
+    accountsReply = null;
     requests = [];
     spyOn(globalThis, "fetch").mockImplementation(
       Object.assign(
         async (input: string | URL | Request, init?: RequestInit) => {
           const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
           if (url.includes("/agents/catalog")) return Response.json({ agents: [] });
-          if (url.includes("/agent-accounts")) return Response.json(accountsAnswer);
+          if (url.includes("/agent-accounts")) return accountsReply ? accountsReply() : Response.json(accountsAnswer);
           if (url.includes("/agents")) return Response.json({ agents: agentsAnswer });
           if (url.includes("/workspace/create") || url.includes("/tab/create")) {
             requests.push({ path: url, body: JSON.parse(String(init?.body ?? "{}")) });
@@ -225,6 +227,62 @@ describe("NewSessionDialog", () => {
       accountsAnswer = two;
       await open();
       expect(document.querySelector("#new-session-account")).toBeNull();
+    });
+
+    const remembering = (): void => {
+      window.localStorage.setItem("ovis:new-session-agent", "claude");
+      window.localStorage.setItem("ovis:new-session-account:pc1", "claude:uuid-b");
+      agentsAnswer = claude;
+    };
+    const submitButton = (): HTMLButtonElement => document.querySelector<HTMLButtonElement>("button.new-session-submit")!;
+
+    it("holds a launch until the list arrives when an account is remembered, then starts under it", async () => {
+      remembering();
+      const list = Promise.withResolvers<Response>();
+      accountsReply = () => list.promise;
+      await open();
+      expect(submitButton().disabled).toBeTrue();
+      await start();
+      expect(requests).toHaveLength(0);
+      await act(async () => {
+        list.resolve(Response.json(two));
+        for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
+      });
+      await start();
+      expect(requests[0]!.body.agent).toEqual({ kind: "claude", account: "claude:uuid-b" });
+    });
+
+    it("starts under the default when the list cannot be read", async () => {
+      remembering();
+      accountsReply = async () => Response.json({ error: { code: "internal", message: "no" } }, { status: 500 });
+      await open();
+      await start();
+      expect(requests[0]!.body.agent).toEqual({ kind: "claude" });
+    });
+
+    it("stops waiting for a list that never arrives", async () => {
+      remembering();
+      accountsReply = () => new Promise<Response>(() => undefined);
+      const real = page.window.setTimeout.bind(page.window);
+      let giveUp: (() => void) | undefined;
+      spyOn(window, "setTimeout").mockImplementation(((run: () => void, ms?: number) => {
+        if (ms !== 5_000) return real(run, ms);
+        giveUp = run;
+        return 0;
+      }) as unknown as typeof window.setTimeout);
+      await open();
+      expect(submitButton().disabled).toBeTrue();
+      await act(async () => giveUp!());
+      await start();
+      expect(requests[0]!.body.agent).toEqual({ kind: "claude" });
+    });
+
+    it("restores no account while the picker is hidden", async () => {
+      remembering();
+      accountsAnswer = { claude: [two.claude[1]] };
+      await open();
+      await start();
+      expect(requests[0]!.body.agent).toEqual({ kind: "claude" });
     });
 
     it("remembers the account for this PC, preselects it next time, and falls back to Default when it is gone", async () => {
