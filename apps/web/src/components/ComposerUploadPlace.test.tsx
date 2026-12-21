@@ -10,6 +10,7 @@ import * as voiceModule from "./VoiceInput.tsx";
 import * as facesModule from "../lib/fontFaces.ts";
 import { composerDrafts, onDraftStorage } from "../lib/composerDraft.ts";
 import { paneLifetimes } from "../lib/paneLifetime.ts";
+import * as transport from "../lib/transport.ts";
 
 // #3216: a pasted or picked file's path goes where the paste or pick was made, however the text changes while it uploads
 const pane = "upload-place-pane", draftKey = `ovis:composer-draft:${pane}`;
@@ -1077,6 +1078,23 @@ it("removes a chip's label and its image from the draft and the send, and keeps 
   expect(page.container.querySelectorAll("[data-image-chip]").length).toBe(1);
   await act(async () => { button("Send message").click(); });
   expect(sent).toEqual([`and @${path("b")} why?`]);
+});
+
+it("gives a watch-only box's chips no x", async () => {
+  composerDrafts.set(draftKey, `@${path("a")} why?`, "replace");
+  await open();
+  await page.render(<Composer {...props} role="observe" />);
+  expect(page.container.querySelectorAll("[data-image-chip]").length).toBe(1);
+  expect(page.container.querySelectorAll(".composer-chip-remove").length).toBe(0);
+});
+
+it("fetches a chip's picture over a relay before drawing it", async () => {
+  spyOn(transport, "usesRelay").mockReturnValue(true);
+  spyOn(transport, "serverResourceUrl").mockResolvedValue("blob:relayed-picture");
+  composerDrafts.set(draftKey, `@${path("a")} why?`, "replace");
+  await open();
+  await act(async () => { await Promise.resolve(); });
+  expect(page.one<HTMLImageElement>("[data-image-chip] img").getAttribute("src")).toBe("blob:relayed-picture");
 });
 
 it("draws no chip layer when the draft holds no image", async () => {
