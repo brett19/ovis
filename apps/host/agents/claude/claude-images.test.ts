@@ -780,7 +780,7 @@ describe("finding a picture's record", () => {
     }
   });
 
-  it("goes on from the scan a lookup read while Claude kept appending to the file, instead of reading it again", async () => {
+  it("serves a picture while Claude keeps appending to the file, and goes on from that read's scan instead of reading it again", async () => {
     const call = line({ type: "assistant", uuid: id(2), message: { content: [{ type: "tool_use", id: toolId(1), name: "Read" }] } });
     const result = line({ type: "user", uuid: id(3), message: { content: [{ type: "tool_result", tool_use_id: toolId(1), content: [picture] }] } });
     let text = line({ type: "user", uuid: id(1), parentUuid: null, message: { content: "look" } }) + call + result;
@@ -792,15 +792,15 @@ describe("finding a picture's record", () => {
     const watch = spyOn(fs, "readSync").mockImplementation(((...args: Parameters<typeof fs.readSync>) => {
       const value = read(...args);
       bytes += value;
-      // Claude writes again during each pass over the file: the scan, the check of what it read, and the next
-      if (appends < 3 && bytes > 20 * 1024 * 1024 * (appends + 1)) {
+      // Claude writes again during every pass over the file, however many there are
+      if (bytes > 20 * 1024 * 1024 * (appends + 1)) {
         appends += 1;
         appendFileSync(path, line({ type: "progress", uuid: id(200 + appends), data: "working" }));
       }
       return value;
     }) as typeof fs.readSync);
     try { exact(await transcriptImageAsync(path, `${id(3)}:0:0`)); } finally { watch.mockRestore(); }
-    expect(appends).toBe(3);
+    expect(appends).toBeGreaterThanOrEqual(3);
     appendFileSync(path, line({ type: "progress", uuid: id(300), data: "more" }));
     quiet();
     const next = await readBytes(async () => exact(await transcriptImageAsync(path, `${id(3)}:0:0`)));

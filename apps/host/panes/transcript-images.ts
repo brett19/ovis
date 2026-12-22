@@ -421,6 +421,14 @@ function* transcriptImageSteps(path: string, ref: string, apart: boolean, file?:
       const again = yield* claudePictureSteps(active, match, true);
       if (again === null) return unpublish(...scans);
       if (yield* current(now)) return again;
+      // Claude appends while a long transcript is read, so the file is never the same twice: what this round read
+      // stands when the file has only grown since and its bytes up to `now` are still those the scan digested
+      const later = yield* pinned();
+      if (later.dev === now.dev && later.ino === now.ino && later.size > now.size && (yield* named(later)) && active.pictures !== undefined
+        && (yield* pictureBytesStandSteps({ ...active, length: now.size }, active.pictures.bytes))) {
+        keepScan(path, active);
+        return again;
+      }
       read = active;
       readStat = now;
     }
