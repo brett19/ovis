@@ -47,6 +47,8 @@ export interface TranscriptStream {
   file?: TranscriptFile | undefined;
   hidden?: [number, number][] | undefined;
   current?: () => Steps<boolean>;
+  /** Read back from its end, before the index (backwardClaudePictureSteps): a tool's call is looked for back from its result. */
+  backward?: true;
   published?: { scan: BoundaryScan; through: number };
   /** An apart scan left unkept, as the file changed under it or it went on from another: kept (keepScan) once what it read is vouched for. */
   unkept?: { scan: BoundaryScan; previous: BoundaryScan | undefined; previousScanned: number | undefined };
