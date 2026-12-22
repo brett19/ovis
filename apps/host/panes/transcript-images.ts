@@ -345,6 +345,29 @@ export async function transcriptImageAsync(path: string, ref: string): Promise<T
   const authorized = authorizedFile(path);
   if (authorized === null) return null;
   try { return await imageTurn(path, () => transcriptReader.read(path, (file) => finishAsync(boundSteps([[path, authorized]], transcriptImageSteps(path, ref, true, file, began))), { follow: true })); } catch { return null; }
+  // after this lookup has answered: the scan reads the whole file
+  finally { if (readBack.delete(path)) setTimeout(() => warmBoundary(path, authorized), 0); }
+}
+
+/** Paths a lookup just read back from the end (backwardClaudePictureSteps): their boundary scan is begun beside it. */
+const readBack = new Set<string>();
+const warming = new Map<string, Promise<void>>();
+/**
+ * The boundary scan a long transcript's later lookups go by, begun once a lookup had to read it back from its end:
+ * apart from the lookups' turns, so none waits on it. Kept as a page read keeps one, for a lookup to vouch for.
+ */
+function warmBoundary(path: string, authorized: NonNullable<ReturnType<typeof authorizedFile>>): void {
+  if (warming.has(path) || clearScans.has(path)) return;
+  // its own descriptor, not the shared reader's: that reads one path at a time, and the lookups would wait on this
+  const warm = finishAsync(boundSteps([[path, authorized]], (function* (): Steps<void> {
+    const fd = openSync(path, "r");
+    try {
+      const stream = transcriptStream("claude-transcript", path, fstatSync(fd), defaultCodexHome(), undefined, fd);
+      yield* applyHistoryBoundarySteps(path, stream, "claude-transcript", false);
+    } finally { closeSync(fd); }
+  })())).then(() => {}, () => {});
+  warming.set(path, warm);
+  void warm.then(() => warming.delete(path));
 }
 
 const imageTurns = new Map<string, Promise<void>>();
@@ -395,6 +418,7 @@ function* transcriptImageSteps(path: string, ref: string, apart: boolean, file?:
       back.file = file;
       back.backward = true;
       const found = yield* backwardClaudePictureSteps(back, match);
+      readBack.add(path);
       if (found !== undefined) {
         if (found === null || (yield* current(stat))) return found;
         const later = yield* pinned();
