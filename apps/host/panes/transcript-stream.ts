@@ -47,6 +47,8 @@ export interface TranscriptStream {
   hidden?: [number, number][] | undefined;
   current?: () => Steps<boolean>;
   published?: { scan: object; through: number };
+  /** An apart scan left unkept because the file changed under it: kept (keepScan) once what it read is vouched for. */
+  unkept?: { scan: BoundaryScan; previous: BoundaryScan | undefined; previousScanned: number | undefined };
   seen?: { from: number; digest: bigint };
   pictures?: PictureIndex | undefined;
   version?: { key: string; mtimeMs: number; ctimeMs: number; began: number; wall: number } | undefined;
@@ -436,7 +438,11 @@ export type SettingType = "model_change" | "thinking_level_change" | "copilot_mo
 export type ClaudeSettings = Record<"model" | "effort", { line: string; start: number; end: number }[]>;
 export interface OmoAskIndex { open: Map<string, OmoAskState>; events: { at: number; kind: "open" | "cancelled" | "close"; id: string }[] }
 
-export interface PictureIndex { at: Map<string, IndexedPicture>; loose: UuidMarks; blind: number | null; unread: [number, number][]; bytes: PictureBytes; vouched: ({ key: string } & PictureRead) | null }
+/**
+ * `unreadIds[n]`: the ids `unread[n]` may hold (unreadIds), or null where one may be hidden there: a record the endpoint
+ * cannot judge refuses a lookup only for an id it may hold.
+ */
+export interface PictureIndex { at: Map<string, IndexedPicture>; loose: UuidMarks; blind: number | null; unread: [number, number][]; unreadIds: (Uint32Array | null)[]; bytes: PictureBytes; vouched: ({ key: string } & PictureRead) | null }
 export interface PictureRead { began: number; wall: number }
 export interface PictureBytes { from: number; hashed: number; digest: bigint; pending: Uint8Array; through: number }
 const PICTURE_DIGEST_BYTES = 64 * 1024;
@@ -450,7 +456,53 @@ const MARKS_FOLD_AFTER = 64;
  * some 200 bytes); past them a picture's record is searched for, as main searches for every one.
  */
 const MARKS_LIMIT = 128 * 1024;
-const uuidMark = (uuid: string): number => Bun.hash.xxHash32(uuid) || 1;
+export const uuidMark = (uuid: string): number => Bun.hash.xxHash32(uuid) || 1;
+
+/** a uuid's middle, at each of its hyphens: uuids written into one another are each found */
+const UUID_MIDDLE = /-(?=[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-)/g;
+const HEX = /^[0-9a-fA-F]+$/;
+/** a Claude tool call id is toolu_ and these many characters: one spelled with them is found only where they follow toolu_ */
+const TOOL_ID_TAIL_BYTES = 24;
+const TOOL_ID_TAIL = /[A-Za-z0-9_-]{24}/y;
+const WHOLE_UNREAD_ID = /^(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|toolu_[A-Za-z0-9_-]{24})$/;
+/** a \u escape of a character an id is written in: an id spelled with one is not found by its plain bytes */
+const ESCAPED_ID_CHARACTER = /\\u00(?:2[dD]|3[0-9]|[4-7][0-9a-fA-F])/;
+/** Whether `id` is one unreadIds would have taken down wherever a record that cannot be judged holds it. */
+export const unreadIndexed = (id: string): boolean => WHOLE_UNREAD_ID.test(id);
+/**
+ * The marks, sorted, of every id a record the endpoint cannot judge may hold, or null when one may be hidden in it (written
+ * with \u escapes). The search finds an id anywhere in a record, so this takes down every uuid and every Claude tool call
+ * id that occurs in it, wherever it starts. Over-counting only sends a lookup to the search.
+ */
+function unreadIds(line: Buffer): Uint32Array | null {
+  const text = line.toString("latin1");
+  if (ESCAPED_ID_CHARACTER.test(text)) return null;
+  const ids: number[] = [];
+  for (const middle of text.matchAll(UUID_MIDDLE)) {
+    const at = middle.index - 8;
+    if (at >= 0 && HEX.test(text.slice(at, at + 8)) && HEX.test(text.slice(middle.index + 16, middle.index + 28)) && middle.index + 28 <= text.length) {
+      ids.push(uuidMark(text.slice(at, middle.index + 28)));
+    }
+  }
+  for (let at = text.indexOf("toolu_"); at !== -1; at = text.indexOf("toolu_", at + 1)) {
+    TOOL_ID_TAIL.lastIndex = at + 6;
+    if (TOOL_ID_TAIL.test(text)) ids.push(uuidMark(text.slice(at, at + 6 + TOOL_ID_TAIL_BYTES)));
+  }
+  const sorted = Uint32Array.from(ids).sort();
+  let kept = 0;
+  for (const mark of sorted) if (kept === 0 || sorted[kept - 1] !== mark) sorted[kept++] = mark;
+  return sorted.slice(0, kept);
+}
+/** Whether the sorted marks `ids` hold `mark`. */
+export function holdsMark(ids: Uint32Array, mark: number): boolean {
+  let low = 0, high = ids.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (ids[middle]! < mark) low = middle + 1;
+    else high = middle;
+  }
+  return low < ids.length && ids[low] === mark;
+}
 function marked(marks: UuidMarks, mark: number): boolean {
   const last = marks.table.length - 1;
   for (let slot = mark & last; marks.table.length > 0 && marks.table[slot] !== 0; slot = (slot + 1) & last) if (marks.table[slot] === mark) return true;
@@ -491,7 +543,7 @@ function putMark(marks: UuidMarks, mark: number): void {
   marks.count += 1;
 }
 const noPictures = (from: number, stream: TranscriptStream): PictureIndex => ({
-  at: new Map(), loose: { table: new Uint32Array(0), count: 0, log: new Uint32Array(0), logged: 0, read: 0, full: false }, blind: null, unread: [],
+  at: new Map(), loose: { table: new Uint32Array(0), count: 0, log: new Uint32Array(0), logged: 0, read: 0, full: false }, blind: null, unread: [], unreadIds: [],
   bytes: { from, hashed: from, digest: 0n, pending: new Uint8Array(0), through: from },
   vouched: stream.version ? { key: stream.version.key, began: performance.now(), wall: Date.now() } : null,
 });
@@ -586,6 +638,20 @@ export function applyHistoryBoundary(path: string, stream: TranscriptStream, sou
   finish(applyHistoryBoundarySteps(path, stream, source, false));
 }
 
+type BoundaryScan = typeof clearScans extends Map<string, infer T> ? T : never;
+
+/**
+ * Keeps the scan `stream` left unkept (unkept), when the caller has vouched that the bytes it read are still the file's
+ * and no other scan has since been kept in its place: a later read then goes on from it instead of reading the file again.
+ */
+export function keepScan(path: string, stream: TranscriptStream): void {
+  const unkept = stream.unkept;
+  if (unkept === undefined || clearScans.get(path) !== unkept.previous || unkept.previous?.scanned !== unkept.previousScanned) return;
+  remember(clearScans, path, unkept.scan, 32);
+  stream.published = { scan: unkept.scan, through: unkept.scan.scanned };
+  delete stream.unkept;
+}
+
 export function* applyHistoryBoundarySteps(path: string, stream: TranscriptStream, source: RecognizedConversation["source"], apart: boolean, fresh = false): Steps<void> {
   if (source === "codex-transcript" || source === "grok-transcript" || source === "agy-transcript" || source === "muse-transcript") return;
   const previous = clearScans.get(path);
@@ -676,7 +742,10 @@ export function* applyHistoryBoundarySteps(path: string, stream: TranscriptStrea
           } catch {}
         }
       }
-      if (!skipping && scan.pictures && mayBeUnread(line)) scan.pictures.unread.push([base + offset, base + newline]);
+      if (!skipping && scan.pictures && mayBeUnread(line)) {
+        scan.pictures.unread.push([base + offset, base + newline]);
+        scan.pictures.unreadIds.push(unreadIds(line));
+      }
       skipping = false;
       offset = newline + 1;
       scan.scanned = base + offset;
@@ -708,7 +777,7 @@ export function* applyHistoryBoundarySteps(path: string, stream: TranscriptStrea
   if (!apart || (kept() && (stream.current === undefined || ((yield* stream.current()) && kept())))) {
     remember(clearScans, path, scan, 32);
     if (apart) stream.published = { scan, through: scan.scanned };
-  }
+  } else stream.unkept = { scan, previous, previousScanned };
   stream.floor = !skipping && carry.length > 0 && isClear(carry) ? stream.length - carry.length : scan.floor;
   if (stream.floor > 0) stream.id += `-clear-${stream.floor.toString(36)}`;
   let undone = scan.undo?.undone ?? [];

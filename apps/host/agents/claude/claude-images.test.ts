@@ -748,6 +748,66 @@ describe("finding a picture's record", () => {
     exact(await both(transcript(drawn + unreadable(id(1))), `${id(1)}:0`));
   });
 
+  const readBytes = async (run: () => Promise<unknown>): Promise<number> => {
+    let bytes = 0;
+    const read = fs.readSync;
+    const watch = spyOn(fs, "readSync").mockImplementation(((...args: Parameters<typeof fs.readSync>) => {
+      const result = read(...args);
+      bytes += result;
+      return result;
+    }) as typeof fs.readSync);
+    try { await run(); } finally { watch.mockRestore(); }
+    return bytes;
+  };
+  const toolId = (n: number) => `toolu_01${String(n).padStart(22, "0")}`;
+
+  it("keeps the index for a picture no record it cannot judge before it names, and refuses as the search does for one that does", async () => {
+    const call = line({ type: "assistant", uuid: id(2), message: { content: [{ type: "tool_use", id: toolId(1), name: "Read" }] } });
+    const result = line({ type: "user", uuid: id(3), message: { content: [{ type: "tool_result", tool_use_id: toolId(1), content: [picture] }] } });
+    const others = unreadable(id(7)) + unreadable(toolId(7)) + unreadable("other");
+    const path = transcript(others + call + result);
+    quiet();
+    exact(await transcriptImageAsync(path, `${id(3)}:0:0`));
+    const warm = await readBytes(async () => exact(await transcriptImageAsync(path, `${id(3)}:0:0`)));
+    expect(warm).toBeLessThan(Buffer.byteLength(others) * 0.75);
+    exact(await both(path, `${id(3)}:0:0`));
+    for (const named of [
+      unreadable(id(3)), unreadable(toolId(1)), unreadable(`xx${id(3)}yy`), unreadable(`${toolId(1)}more`),
+      // written with \u escapes, as JSON may spell any character
+      unreadable(id(3)).replace(id(3), id(3).replace("-", "\\u002d")), unreadable(toolId(1)).replace(toolId(1), toolId(1).replace("u_", "u\\u005f")),
+    ]) {
+      expect(await both(transcript(others + named + call + result), `${id(3)}:0:0`)).toBeNull();
+    }
+  });
+
+  it("goes on from the scan a lookup read while Claude kept appending to the file, instead of reading it again", async () => {
+    const call = line({ type: "assistant", uuid: id(2), message: { content: [{ type: "tool_use", id: toolId(1), name: "Read" }] } });
+    const result = line({ type: "user", uuid: id(3), message: { content: [{ type: "tool_result", tool_use_id: toolId(1), content: [picture] }] } });
+    let text = line({ type: "user", uuid: id(1), parentUuid: null, message: { content: "look" } }) + call + result;
+    for (let at = 0; at < 24; at += 1) text += line({ type: "progress", uuid: id(100 + at), data: "x".repeat(1024 * 1024) });
+    const path = transcript(text);
+    let appends = 0;
+    const read = fs.readSync;
+    let bytes = 0;
+    const watch = spyOn(fs, "readSync").mockImplementation(((...args: Parameters<typeof fs.readSync>) => {
+      const value = read(...args);
+      bytes += value;
+      // Claude writes again during each pass over the file: the scan, the check of what it read, and the next
+      if (appends < 3 && bytes > 20 * 1024 * 1024 * (appends + 1)) {
+        appends += 1;
+        appendFileSync(path, line({ type: "progress", uuid: id(200 + appends), data: "working" }));
+      }
+      return value;
+    }) as typeof fs.readSync);
+    try { exact(await transcriptImageAsync(path, `${id(3)}:0:0`)); } finally { watch.mockRestore(); }
+    expect(appends).toBe(3);
+    appendFileSync(path, line({ type: "progress", uuid: id(300), data: "more" }));
+    quiet();
+    const next = await readBytes(async () => exact(await transcriptImageAsync(path, `${id(3)}:0:0`)));
+    // only the check that the kept scan's bytes still stand reads the file
+    expect(next).toBeLessThan(Buffer.byteLength(text) * 1.2);
+  });
+
   it("refuses as the forward search does when a record it cannot judge names the call before the call", async () => {
     const call = line({ type: "assistant", uuid: id(2), message: { content: [{ type: "tool_use", id: "read", name: "Read" }] } });
     const result = line({ type: "user", uuid: id(3), message: { content: [{ type: "tool_result", tool_use_id: "read", content: [picture] }] } });

@@ -16,7 +16,7 @@ import { isContextClear, omoTaskResults, PI_IMAGE_REF, PI_PROMPT_IMAGE_REF, piIm
 import { skillPromptMessage } from "../agents/common/skill-activity.ts";
 import { CLAUDE_IMAGE_REF, claudeImageType, type TranscriptEntry } from "../agents/claude/claude-transcript.ts";
 import { clearScans, rememberPaneRead, pictureChecks } from "./transcript-state.ts";
-import { type TranscriptStream, authorizedFile, transcriptStream, readStreamInto, streamBytes, type PictureIndex, type PictureRead, type PictureBytes, type IndexedPicture, pieceEnd, applyHistoryBoundarySteps, SHAPE_STRING_BYTES, SHAPE_MAX_BYTES, PICTURE_TEXT_BYTES, readAuthorized, RECORDS_PER_STEP } from "./transcript-stream.ts";
+import { type TranscriptStream, authorizedFile, transcriptStream, readStreamInto, streamBytes, type PictureIndex, type PictureRead, type PictureBytes, type IndexedPicture, pieceEnd, applyHistoryBoundarySteps, keepScan, holdsMark, unreadIndexed, uuidMark, SHAPE_STRING_BYTES, SHAPE_MAX_BYTES, PICTURE_TEXT_BYTES, readAuthorized, RECORDS_PER_STEP } from "./transcript-stream.ts";
 import { type ResolvedTranscript, resolveTranscript } from "./transcript-paths.ts";
 
 export async function conversationImage(paneId: string, ref: string, codexHome?: string, opencodeDb?: string, grokHome?: string): Promise<{ mediaType: string; bytes: Uint8Array<ArrayBuffer> } | null> {
@@ -251,7 +251,7 @@ function* answersDrawnCallSteps(stream: TranscriptStream, id: string, before: nu
   // a record before the result the endpoint may not judge refuses the forward search wherever it lies, the
   // last block naming the call or not: the search does not go back past such a record, it goes forward
   const index = pictureIndexOn ? stream.pictures : undefined;
-  if (index === undefined || (index.blind !== null && index.blind < before) || unreadBefore(stream, index, before)) return yield* answersDrawnCallForwardSteps(stream, id, before);
+  if (index === undefined || (index.blind !== null && index.blind < before) || unreadBefore(stream, index, before, id)) return yield* answersDrawnCallForwardSteps(stream, id, before);
   const numeric = id !== "" && String(Number(id)) === id;
   let judged = 0;
   let span = CALL_SEARCH_START;
@@ -395,33 +395,56 @@ function* transcriptImageSteps(path: string, ref: string, apart: boolean, file?:
     if (picture === null) return unpublish(stream);
     // It changed under the read: only an append can keep the picture, and what was read may since be gone
     // (a rewrite, then its undoing: ABA).
-    const now = yield* pinned();
-    if (now.dev !== stat.dev || now.ino !== stat.ino || now.size <= stat.size || !(yield* named(now))) return unpublish(stream);
-    const seen = stream.seen!;
-    let digest = 0n;
-    for (let position = seen.from; position < stat.size; position = Math.min(stat.size, position + TRANSCRIPT_WINDOW_BYTES)) {
-      digest = Bun.hash.xxHash3(yield* streamBytes({ ...stream, hidden: undefined }, position, Math.min(stat.size, position + TRANSCRIPT_WINDOW_BYTES)), digest);
-      yield;
+    // Once what was read is vouched for, the scan is kept and the next read goes on from it: a file Claude keeps
+    // writing to grows under every read of a long one, which would otherwise be read again whole, and again.
+    let read = stream, readStat = stat;
+    for (let round = 0; round < APPEND_ROUNDS; round++) {
+      const now = yield* pinned();
+      if (now.dev !== readStat.dev || now.ino !== readStat.ino || now.size <= readStat.size || !(yield* named(now))) return unpublish(...scans);
+      const seen = read.seen!;
+      let digest = 0n;
+      for (let position = seen.from; position < readStat.size; position = Math.min(readStat.size, position + TRANSCRIPT_WINDOW_BYTES)) {
+        digest = Bun.hash.xxHash3(yield* streamBytes({ ...read, hidden: undefined }, position, Math.min(readStat.size, position + TRANSCRIPT_WINDOW_BYTES)), digest);
+        yield;
+      }
+      if (digest !== seen.digest) return unpublish(...scans);
+      // what the scan took from before this read (a warm boundary) is vouched for by the bytes its pictures digest
+      const whole = seen.from === 0 || (read.pictures !== undefined && read.pictures.bytes.from <= seen.from
+        && (yield* pictureBytesStandSteps({ ...read, length: readStat.size }, read.pictures.bytes)));
+      if (whole) keepScan(path, read);
+      const active = transcriptStream("claude-transcript", path, now, defaultCodexHome(), undefined, fd, file !== undefined);
+      active.file = file;
+      scans.push(active);
+      active.current = () => current(now);
+      active.seen = { from: 0, digest: 0n };
+      yield* applyHistoryBoundarySteps(path, active, "claude-transcript", true, !whole);
+      const again = yield* claudePictureSteps(active, match, true);
+      if (again === null) return unpublish(...scans);
+      if (yield* current(now)) return again;
+      read = active;
+      readStat = now;
     }
-    if (digest !== seen.digest) return unpublish(stream);
-    const active = transcriptStream("claude-transcript", path, now, defaultCodexHome(), undefined, fd, file !== undefined);
-    active.file = file;
-    scans.push(active);
-    active.current = () => current(now);
-    yield* applyHistoryBoundarySteps(path, active, "claude-transcript", true, true);
-    const again = yield* claudePictureSteps(active, match, true);
-    return again !== null && (yield* current(now)) ? again : unpublish(stream, active);
+    return unpublish(...scans);
   } catch { return unpublish(...scans); }
   finally { if (fd !== undefined) closeSync(fd); }
 }
+
+/** How many times a picture read goes on over what was appended while it read before it gives up. */
+const APPEND_ROUNDS = 4;
 
 let pictureIndexOn = true;
 export function pictureIndexForTests(on: boolean): void {
   pictureIndexOn = on;
 }
 
-function unreadBefore(stream: TranscriptStream, index: PictureIndex, before: number): boolean {
-  return index.unread.some(([start, end]) => start >= stream.floor && start < before && !stream.hidden?.some(([low, high]) => low <= end && start < high));
+/**
+ * Whether a record before `before` the endpoint cannot judge may be the one a lookup for `id` must judge: one that may
+ * hold `id` (unreadIds), or any such record for an id unreadIds does not take down or when `id` is not given.
+ */
+function unreadBefore(stream: TranscriptStream, index: PictureIndex, before: number, id?: string): boolean {
+  const mark = id !== undefined && unreadIndexed(id) ? uuidMark(id) : undefined;
+  return index.unread.some(([start, end], at) => start >= stream.floor && start < before && !stream.hidden?.some(([low, high]) => low <= end && start < high)
+    && (mark === undefined || index.unreadIds[at] == null || holdsMark(index.unreadIds[at]!, mark)));
 }
 
 function indexedPicture(stream: TranscriptStream, uuid: string): IndexedPicture | undefined {
@@ -429,7 +452,7 @@ function indexedPicture(stream: TranscriptStream, uuid: string): IndexedPicture 
   const record = index?.at.get(uuid);
   if (record === undefined || record.start < stream.floor || record.end >= stream.length) return undefined;
   if (stream.hidden?.some(([start, end]) => start <= record.end && record.start < end)) return undefined;
-  return unreadBefore(stream, index!, record.start) ? undefined : record;
+  return unreadBefore(stream, index!, record.start, uuid) ? undefined : record;
 }
 
 function forgetPictures(index: PictureIndex): void {
