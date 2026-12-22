@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
-import { ConversationRefresh } from "./conversationRefresh.ts";
+import { ConversationRefresh, INVALIDATION_MS } from "./conversationRefresh.ts";
 import { ReadPendingRun } from "./readPending.ts";
 import { stubGlobals } from "./test-helpers.ts";
 
@@ -40,6 +40,10 @@ async function advanceTo(at: number) {
     await Promise.resolve(); // a delayed answer resumes the reader before drain can schedule another read
   }
   now = at;
+}
+
+async function flushMicrotasks(): Promise<void> {
+  for (let i = 0; i < 20; i += 1) await Promise.resolve();
 }
 
 async function reader({ pushes = true, live = false, waiting = false, soon = false } = {}) {
@@ -209,7 +213,7 @@ describe("ConversationRefresh retries", () => {
 
 describe("ConversationRefresh's unanswered change notices", () => {
   it("tells when a notice waits for a read and when a read that started after it comes back", async () => {
-    const clock = installClock();
+    installClock();
     const refresh = new ConversationRefresh();
     refresh.setPushes(true);
     const reads: (() => void)[] = [];
@@ -220,8 +224,10 @@ describe("ConversationRefresh's unanswered change notices", () => {
 
     // a read already running when the notice comes may have read the conversation before it changed
     refresh.refresh();
+    await advanceTo(0);
     await flushMicrotasks();
-    clock.advance(100);
+    expect(reads).toHaveLength(1);
+    await advanceTo(100);
     refresh.invalidate();
     expect(heard).toEqual([null, 100]);
     reads.shift()!();
@@ -229,7 +235,7 @@ describe("ConversationRefresh's unanswered change notices", () => {
     expect(heard).toEqual([null, 100]);
 
     // the read after it answers it
-    clock.advance(INVALIDATION_MS);
+    await advanceTo(100 + INVALIDATION_MS);
     await flushMicrotasks();
     expect(reads).toHaveLength(1);
     reads.shift()!();
