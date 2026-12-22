@@ -349,12 +349,13 @@ export async function transcriptImageAsync(path: string, ref: string): Promise<T
   finally { if (readBack.delete(path)) setTimeout(() => warmBoundary(path, authorized), 0); }
 }
 
-/** Paths a lookup just read back from the end (backwardClaudePictureSteps): their boundary scan is begun beside it. */
+/** Paths a lookup read back from the end without finding the picture: their boundary scan is begun beside the lookups. */
 const readBack = new Set<string>();
 const warming = new Map<string, Promise<void>>();
 /**
- * The boundary scan a long transcript's later lookups go by, begun once a lookup had to read it back from its end:
- * apart from the lookups' turns, so none waits on it. Kept as a page read keeps one, for a lookup to vouch for.
+ * The boundary scan a long transcript's lookups of pictures far from its end go by, begun once one was not found back
+ * from the end: apart from the lookups' turns, so none waits on it. Kept as a page read keeps one, for a lookup to
+ * vouch for.
  */
 function warmBoundary(path: string, authorized: NonNullable<ReturnType<typeof authorizedFile>>): void {
   if (warming.has(path) || clearScans.has(path)) return;
@@ -411,14 +412,15 @@ function* transcriptImageSteps(path: string, ref: string, apart: boolean, file?:
     if (began !== undefined && stream.version !== undefined) stream.version = { ...stream.version, ...began };
     scans.push(stream);
     stream.current = () => current(stat);
-    // Before a long transcript's first boundary scan (after a restart: minutes of reading), a picture near its end is
-    // looked for back from the end instead, with the limits backwardClaudePictureSteps names.
-    if (apart && pictureIndexOn && boundary === undefined && stat.size >= backwardFrom) {
+    // A long transcript's picture is looked for back from its end first, with the limits backwardClaudePictureSteps
+    // names: the pictures Chat shows are mostly its last ones, and the boundary scan and the index's vouching each read
+    // the whole file (minutes after a restart, seconds after every append Claude makes).
+    if (apart && pictureIndexOn && stat.size >= backwardFrom) {
       const back = transcriptStream("claude-transcript", path, stat, defaultCodexHome(), undefined, fd, file !== undefined);
       back.file = file;
       back.backward = true;
       const found = yield* backwardClaudePictureSteps(back, match);
-      readBack.add(path);
+      if (found === undefined && boundary === undefined) readBack.add(path);
       if (found !== undefined) {
         if (found === null || (yield* current(stat))) return found;
         const later = yield* pinned();
@@ -486,7 +488,7 @@ function* transcriptImageSteps(path: string, ref: string, apart: boolean, file?:
   finally { if (fd !== undefined) closeSync(fd); }
 }
 
-/** A transcript at least this long is read back from its end for a picture before its first boundary scan. */
+/** A transcript at least this long is read back from its end for a picture first. */
 let backwardFrom = 64 * 1024 * 1024;
 /** How far back from its end a transcript is read for a picture before the lookup scans it whole instead. */
 const BACKWARD_REACH = 512 * 1024 * 1024;
@@ -510,7 +512,7 @@ function* lineStartSteps(stream: TranscriptStream, at: number): Steps<number> {
 }
 
 /**
- * A Claude picture looked for back from the transcript's end, before its boundary scan: the record of the picture's uuid
+ * A Claude picture looked for back from the transcript's end, before the index: the record of the picture's uuid
  * nearest the end decides, and a /clear after it hides it. Read this way, unlike the search and the index:
  * - another record of that uuid earlier in the file is not looked for (the search lets the first decide);
  * - a rewind is not followed: a picture on a branch Claude left is served, as the file holds it;

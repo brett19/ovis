@@ -816,7 +816,7 @@ describe("finding a picture's record", () => {
     expect(next).toBeLessThan(Buffer.byteLength(text) * 1.2);
   });
 
-  describe("read back from the end of a long transcript before its first scan", () => {
+  describe("read back from the end of a long transcript first", () => {
     let restore: (() => void) | undefined;
     beforeEach(() => { restore = backwardFromForTests(0); });
     afterEach(() => restore?.());
@@ -828,6 +828,10 @@ describe("finding a picture's record", () => {
     it("serves a tool's picture near the end reading only what lies after it", async () => {
       const text = line({ type: "user", uuid: id(1), parentUuid: null, message: { content: "look" } }) + padding + call + result + line({ type: "progress", data: "after" });
       const path = transcript(text);
+      expect(await readBytes(async () => exact(await transcriptImageAsync(path, `${id(3)}:0:0`)))).toBeLessThan(Buffer.byteLength(text) / 4);
+      // with a boundary scan kept (a page read), and the file grown since: still back from the end, not vouching for it
+      transcriptPage("claude-transcript", path);
+      appendFileSync(path, line({ type: "progress", data: "later" }));
       expect(await readBytes(async () => exact(await transcriptImageAsync(path, `${id(3)}:0:0`)))).toBeLessThan(Buffer.byteLength(text) / 4);
     });
 
