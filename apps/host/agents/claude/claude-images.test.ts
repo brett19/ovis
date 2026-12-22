@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { forgetTranscriptState } from "../../panes/transcript-state.ts";
-import { pictureIndexForTests, transcriptImageAsync } from "../../panes/transcript-images.ts";
+import { backwardFromForTests, pictureIndexForTests, transcriptImageAsync } from "../../panes/transcript-images.ts";
 import { transcriptPage } from "../../panes/transcript-pages.ts";
 import { TranscriptReader, transcriptReader } from "../../platform/transcript-reader.ts";
 
@@ -814,6 +814,54 @@ describe("finding a picture's record", () => {
     expect(await appending()).toBeLessThan(Buffer.byteLength(text) * 2.5);
     const next = await readBytes(async () => exact(await transcriptImageAsync(path, `${id(3)}:0:0`)));
     expect(next).toBeLessThan(Buffer.byteLength(text) * 1.2);
+  });
+
+  describe("read back from the end of a long transcript before its first scan", () => {
+    let restore: (() => void) | undefined;
+    beforeEach(() => { restore = backwardFromForTests(0); });
+    afterEach(() => restore?.());
+    const call = line({ type: "assistant", uuid: id(2), message: { content: [{ type: "tool_use", id: toolId(1), name: "Read" }] } });
+    const result = line({ type: "user", uuid: id(3), message: { content: [{ type: "tool_result", tool_use_id: toolId(1), content: [picture] }] } });
+    const padding = Array.from({ length: 24 }, (_, at) => line({ type: "progress", uuid: id(100 + at), data: "x".repeat(1024 * 1024) })).join("");
+    const clear = line({ type: "user", message: { role: "user", content: "<command-name>/clear</command-name>" } });
+
+    it("serves a tool's picture near the end reading only what lies after it", async () => {
+      const text = line({ type: "user", uuid: id(1), parentUuid: null, message: { content: "look" } }) + padding + call + result + line({ type: "progress", data: "after" });
+      const path = transcript(text);
+      expect(await readBytes(async () => exact(await transcriptImageAsync(path, `${id(3)}:0:0`)))).toBeLessThan(Buffer.byteLength(text) / 4);
+    });
+
+    it("serves nothing from a picture a /clear after it hides, nor from a record it cannot judge", async () => {
+      expect(await transcriptImageAsync(transcript(padding + call + result + clear), `${id(3)}:0:0`)).toBeNull();
+      const drawn = line({ type: "user", uuid: id(1), message: { content: [picture] } });
+      const unread = line({ type: "user", uuid: id(1), message: { content: [picture] }, snapshot: { files: Array.from({ length: 1_200_000 }, () => "a") } });
+      expect(await transcriptImageAsync(transcript(padding + drawn + unread), `${id(1)}:0`)).toBeNull();
+      exact(await transcriptImageAsync(transcript(padding + clear + drawn), `${id(1)}:0`));
+    });
+
+    it("lets the record of the uuid nearest the end decide, where the search lets the first", async () => {
+      const other = Buffer.from(png);
+      other[40] = other[40]! ^ 1;
+      const first = line({ type: "user", uuid: id(1), message: { content: [{ ...picture, source: { ...picture.source, data: other.toString("base64") } }] } });
+      const last = line({ type: "user", uuid: id(1), message: { content: [picture] } });
+      const path = transcript(first + padding + last);
+      exact(await transcriptImageAsync(path, `${id(1)}:0`));
+      expect(Buffer.from((await asMain(path, `${id(1)}:0`))!.bytes).equals(other)).toBe(true);
+    });
+
+    it("serves a picture while Claude appends during the read, and scans as before for one it does not find near the end", async () => {
+      const path = transcript(padding + call + result);
+      let appended = false;
+      const read = fs.readSync;
+      const watch = spyOn(fs, "readSync").mockImplementation(((...args: Parameters<typeof fs.readSync>) => {
+        const value = read(...args);
+        if (!appended) { appended = true; appendFileSync(path, line({ type: "progress", data: "working" })); }
+        return value;
+      }) as typeof fs.readSync);
+      try { exact(await transcriptImageAsync(path, `${id(3)}:0:0`)); } finally { watch.mockRestore(); }
+      expect(appended).toBe(true);
+      expect(await transcriptImageAsync(path, `${id(9)}:0:0`)).toBeNull();
+    });
   });
 
   it("refuses as the forward search does when a record it cannot judge names the call before the call", async () => {
