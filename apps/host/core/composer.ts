@@ -27,7 +27,7 @@ import { commandDataRoute, sendCommandAsData } from "../panes/command-data-send.
 import { processStartedAt } from "../platform/process-start.ts";
 import { isOmpProcess, ompLoadsIntegration } from "../agents/omp/omp.ts";
 import { processEnviron } from "../platform/process-env.ts";
-import { CLAUDE_CLEAR_INPUT_KEYS, claudeBoxRows, claudeClearableDraft, claudeDraftRows, claudeFoldedPasteMatches, claudeInputBoxContent, claudeInputDraft, isClaudeHeld, foldedPlaceholder, claudeInputEmpty, claudeRestoredDraft, claudeRewindOpen, claudeSendAnywayBox, claudeSendAnywayMatches, historyEndShowsLive, sameAnsiBottom, samePlainBottom, viewportShowsLive } from "../agents/claude/claude-input.ts";
+import { CLAUDE_CLEAR_INPUT_KEYS, claudeBoxHoldsPaste, claudeBoxRows, claudeClearableDraft, claudeDraftRows, claudeFoldedPasteMatches, claudeInputBoxContent, claudeInputDraft, isClaudeHeld, foldedPlaceholder, claudeInputEmpty, claudeRestoredDraft, claudeRewindOpen, claudeSendAnywayBox, claudeSendAnywayMatches, historyEndShowsLive, sameAnsiBottom, samePlainBottom, viewportShowsLive } from "../agents/claude/claude-input.ts";
 import { hermesInputDraft } from "../agents/hermes/hermes-input.ts";
 import { bindCommandProcess, heldCandidate, lastChatSubmitted, noteCommandEvidence, noteSubmitted, prepareCommandSend } from "../panes/command-sends.ts";
 import { codexQuestionsCollapsed, parseInteractivePrompt } from "../panes/prompt-read.ts";
@@ -494,7 +494,25 @@ const rowEndTrimmed = (pasted: string): string | undefined => {
   return trimmed === pasted ? undefined : trimmed;
 };
 
+/** How often, and how far apart, a box that does not show this delivery's own paste yet is read before its Enter is withheld. */
+const CLAUDE_PASTE_READS = 5;
+const CLAUDE_PASTE_READ_MS = 100;
+
+/**
+ * Whether Claude Code's box is as `expected`. A first Enter's own paste is waited for briefly: Claude may still be drawing
+ * it, or its screen may move between the reads. A box found empty after a first read refused is no longer that paste:
+ * somebody cleared it. Every other expectation is read once.
+ */
 export async function claudeInputReady(paneId: string, cols: number | undefined, expected?: ClaudeInput, requireBox = false): Promise<boolean> {
+  const reads = expected && "pasted" in expected && !expected.withheld ? CLAUDE_PASTE_READS : 1;
+  for (let read = 1; ; read++) {
+    if (await claudeInputReadyOnce(paneId, cols, expected, requireBox, read > 1)) return true;
+    if (read >= reads) return false;
+    await Bun.sleep(CLAUDE_PASTE_READ_MS);
+  }
+}
+
+async function claudeInputReadyOnce(paneId: string, cols: number | undefined, expected: ClaudeInput | undefined, requireBox: boolean, reread: boolean): Promise<boolean> {
   const [before, colors] = await claudeBoxReads(paneId);
   const screen = (await paneRead({ paneId, source: "detection", format: "text" })).text;
   const boxStable = screen === before || samePlainBottom(before, screen, claudeBoxRows(screen));
@@ -515,9 +533,11 @@ export async function claudeInputReady(paneId: string, cols: number | undefined,
   if (expected?.over) {
     return draft && claudeSendAnywayMatches(screen, expected.over, expected.pasted);
   }
-  if (!draft) return !expected || (!("withheld" in expected && expected.withheld) && (claudeInputBoxContent(screen) ?? "❯") === "❯");
+  if (!draft) return !expected || (!reread && !("withheld" in expected && expected.withheld) && (claudeInputBoxContent(screen) ?? "❯") === "❯");
   if (!expected) return false;
   return claudeRestoredDraft(screen, colors, expected.pasted, true) !== null
+    // Every visible character of this paste and no other: only whitespace where rows break differs, which is layout.
+    || (!expected.withheld && colors !== null && claudeBoxHoldsPaste(screen, expected.pasted))
     // A later paste can have the same line count. Only the initial Enter may use the folded placeholder.
     || (!expected.withheld && claudeFoldedPasteMatches(screen, expected.pasted));
 }
