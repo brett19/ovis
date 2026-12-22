@@ -390,7 +390,18 @@ function* transcriptImageSteps(path: string, ref: string, apart: boolean, file?:
     stream.current = () => current(stat);
     if (apart) stream.seen = { from: 0, digest: 0n };
     yield* applyHistoryBoundarySteps(path, stream, "claude-transcript", apart);
-    const picture = yield* claudePictureSteps(stream, match, apart);
+    // Vouching for the index reads every byte it rests on. While Claude appends, that is a file already gone by the
+    // time the read ends, so the first read leaves it to the last check of the round that serves; an unchanged file
+    // is vouched for as before (and kept vouched for while it stays so).
+    const unvouched = apart ? { used: false } : undefined;
+    let picture = yield* claudePictureSteps(stream, match, apart, unvouched);
+    // a file that changed under the read goes to the rounds below, which vouch once, after their own read
+    if (unvouched?.used && (yield* current(stat))) {
+      const index = stream.pictures!;
+      yield* vouchedPictureSteps(stream, apart);
+      // an index that no longer stands was forgotten: the read goes again without it, as it would have
+      if (!vouchedFor(index, stream.version)) picture = yield* claudePictureSteps(stream, match, apart);
+    }
     if (!apart || (yield* current(stat))) return picture;
     if (picture === null) return unpublish(stream);
     // It changed under the read: only an append can keep the picture, and what was read may since be gone
@@ -408,24 +419,24 @@ function* transcriptImageSteps(path: string, ref: string, apart: boolean, file?:
         yield;
       }
       if (digest !== seen.digest) return unpublish(...scans);
-      // what the scan took from before this read (a warm boundary) is vouched for by the bytes its pictures digest
-      const whole = seen.from === 0 || (read.pictures !== undefined && read.pictures.bytes.from <= seen.from
-        && (yield* pictureBytesStandSteps({ ...read, length: readStat.size }, read.pictures.bytes)));
-      if (whole) keepScan(path, read);
+      // kept for the round to go on from: its last check reads every byte the scan rests on again, and a round that
+      // fails it drops the scan (unpublish)
+      keepScan(path, read);
       const active = transcriptStream("claude-transcript", path, now, defaultCodexHome(), undefined, fd, file !== undefined);
       active.file = file;
       scans.push(active);
       active.current = () => current(now);
       active.seen = { from: 0, digest: 0n };
-      yield* applyHistoryBoundarySteps(path, active, "claude-transcript", true, !whole);
-      const again = yield* claudePictureSteps(active, match, true);
+      yield* applyHistoryBoundarySteps(path, active, "claude-transcript", true);
+      const again = yield* claudePictureSteps(active, match, true, { used: false });
       if (again === null) return unpublish(...scans);
-      if (yield* current(now)) return again;
+      // the round's one vouching, after the picture was read: every byte up to `now` the scan rests on, warm or read
+      // in this lookup, is still the one it digested
+      if (active.pictures === undefined || !(yield* pictureBytesStandSteps({ ...active, length: now.size }, active.pictures.bytes))) return unpublish(...scans);
       // Claude appends while a long transcript is read, so the file is never the same twice: what this round read
-      // stands when the file has only grown since and its bytes up to `now` are still those the scan digested
+      // stands when the file is as it was or has only grown since
       const later = yield* pinned();
-      if (later.dev === now.dev && later.ino === now.ino && later.size > now.size && (yield* named(later)) && active.pictures !== undefined
-        && (yield* pictureBytesStandSteps({ ...active, length: now.size }, active.pictures.bytes))) {
+      if ((yield* current(now)) || (later.dev === now.dev && later.ino === now.ino && later.size > now.size && (yield* named(later)))) {
         keepScan(path, active);
         return again;
       }
@@ -532,12 +543,17 @@ function* pictureBytesStandSteps(stream: TranscriptStream, bytes: PictureBytes):
   return digest === bytes.digest && (yield* streamBytes(raw, bytes.hashed, bytes.through)).equals(bytes.pending);
 }
 
-function* claudePictureSteps(stream: TranscriptStream, match: RegExpExecArray, apart: boolean): Steps<TranscriptPicture | null> {
+/**
+ * `unvouched`: given when the caller vouches for the index's bytes itself, after the read; set to whether the read went
+ * by the index without vouching for it.
+ */
+function* claudePictureSteps(stream: TranscriptStream, match: RegExpExecArray, apart: boolean, unvouched?: { used: boolean }): Steps<TranscriptPicture | null> {
   yield;
   const uuid = match[1]!;
   const index = pictureIndexOn ? stream.pictures : undefined;
   if (index !== undefined && indexedPicture(stream, uuid) === undefined && !vouchedFor(index, stream.version)) stream = { ...stream, pictures: undefined };
-  else yield* vouchedPictureSteps(stream, apart);
+  else if (unvouched === undefined) yield* vouchedPictureSteps(stream, apart);
+  else unvouched.used = index !== undefined;
   const indexed = indexedPicture(stream, uuid);
   if (indexed !== undefined) {
     const found = yield* pictureInRecordSteps(stream, match, [indexed.start, indexed.end]);

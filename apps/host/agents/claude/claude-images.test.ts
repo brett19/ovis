@@ -787,24 +787,32 @@ describe("finding a picture's record", () => {
     for (let at = 0; at < 24; at += 1) text += line({ type: "progress", uuid: id(100 + at), data: "x".repeat(1024 * 1024) });
     const path = transcript(text);
     let appends = 0;
-    const read = fs.readSync;
-    let bytes = 0;
-    const watch = spyOn(fs, "readSync").mockImplementation(((...args: Parameters<typeof fs.readSync>) => {
-      const value = read(...args);
-      bytes += value;
-      // Claude writes again during every pass over the file, however many there are
-      if (bytes > 20 * 1024 * 1024 * (appends + 1)) {
-        appends += 1;
-        appendFileSync(path, line({ type: "progress", uuid: id(200 + appends), data: "working" }));
-      }
-      return value;
-    }) as typeof fs.readSync);
-    try { exact(await transcriptImageAsync(path, `${id(3)}:0:0`)); } finally { watch.mockRestore(); }
+    // Claude writes again during every pass over the file, however many there are
+    const appending = async (): Promise<number> => {
+      const read = fs.readSync;
+      let bytes = 0, mark = 0;
+      const watch = spyOn(fs, "readSync").mockImplementation(((...args: Parameters<typeof fs.readSync>) => {
+        const value = read(...args);
+        bytes += value;
+        if (bytes - mark > 20 * 1024 * 1024) {
+          mark = bytes;
+          appends += 1;
+          appendFileSync(path, line({ type: "progress", uuid: id(200 + appends), data: "working" }));
+        }
+        return value;
+      }) as typeof fs.readSync);
+      try { exact(await transcriptImageAsync(path, `${id(3)}:0:0`)); } finally { watch.mockRestore(); }
+      return bytes;
+    };
+    // the scan, the check that what it read is still the file's, and the round's one vouching
+    expect(await appending()).toBeLessThan(Buffer.byteLength(text) * 3.5);
     expect(appends).toBeGreaterThanOrEqual(3);
     appendFileSync(path, line({ type: "progress", uuid: id(300), data: "more" }));
     quiet();
+    // a lookup goes on from the kept scan and reads the file at most twice, however often it grows under it: its
+    // vouching, and the round's when the file grew during that
+    expect(await appending()).toBeLessThan(Buffer.byteLength(text) * 2.5);
     const next = await readBytes(async () => exact(await transcriptImageAsync(path, `${id(3)}:0:0`)));
-    // only the check that the kept scan's bytes still stand reads the file
     expect(next).toBeLessThan(Buffer.byteLength(text) * 1.2);
   });
 
