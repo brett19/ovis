@@ -130,6 +130,10 @@ export function createPendingTextDispatch({ messageWriter, options, lastTyped, q
     let watch = null as OpenCodeWatch | null;
     let piReservation: PiReceiptReservation<Client> | null = null;
     let mark = pending.mark(paneId);
+    // fork diagnostic: how long each part of one send takes. Phase names and milliseconds only
+    const timingStart = performance.now();
+    const timing: Record<string, number> = { since_arrival: Date.now() - arrivedAt };
+    const phase = (name: string): void => { timing[name] = Math.round(performance.now() - timingStart); };
     try {
       const typed = Date.now() - (lastTyped.get(paneId) ?? 0);
       // fixed wait: herdr holds a lone ESC typed into the pty ~150ms, so a Stop tapped just before reaches the pane first
@@ -139,7 +143,9 @@ export function createPendingTextDispatch({ messageWriter, options, lastTyped, q
       // between (apps/host/terminal/input-ledger.ts)
       return await admitted<SubmitReply>(paneId, writer, () => { authorizePending(owner, paneId, lease); return undefined; }, async (): Promise<SubmitReply> => {
       mark = pending.mark(paneId);
+      phase("admitted");
       let context = await pendingContext(owner, paneId, lease, identity);
+      phase("context");
       currentPane = context.pane;
       let changed = false;
       const claude = localClaude(identity.agent) ? claudeWriteTarget(paneId, identity.claudeSelection) : undefined;
@@ -264,6 +270,7 @@ export function createPendingTextDispatch({ messageWriter, options, lastTyped, q
       }
       // a draft typed in the terminal is the user's: the paste would join it and the Enter send both (#609).
       // The box is the live screen's; only the viewport read tells Claude's grey text from a draft.
+      if (context.identity.agent === "claude") phase("before_box");
       if (context.identity.agent === "claude") await freeClaudeBox(writer, paneId, context.working, () => authorizePending(owner, paneId, lease), arrivedAt + (options.submitDeadlineMs ?? SUBMIT_DEADLINE_MS), automatic || queued, undefined, claude)
         .catch((error: unknown) => { throw error instanceof InputDraftError ? new InputDraftError(error.draft, context.identity, error.box, error.message) : error; });
       else if (context.identity.agent === "hermes") context.screen = await freeHermesInput(paneId, context.identity);
@@ -403,6 +410,7 @@ export function createPendingTextDispatch({ messageWriter, options, lastTyped, q
         prompt = result.prompt;
         command = skillsNotAttached(command, result.missed);
       } else {
+        phase("box_free");
         const beforePaste = inputLedger.inputMark(paneId);
         // a turn Claude begins during the wait ends it: the paste would lie in its box without an Enter
         const ready = claude && claudePasteDrawn(claude, redraw, paneId, lease.cols, null, () => mayAskAgain(beforePaste) && inTime() && !(waitForRest && queueHeld(paneId, true)), claudePaste);
@@ -421,6 +429,7 @@ export function createPendingTextDispatch({ messageWriter, options, lastTyped, q
           throw error;
         });
         wrote = true;
+        phase("pasted");
         if (firstAgy) identity.agyPasted = closeMention(sent);
       }
       const typedBefore = inputLedger.inputMark(paneId);
@@ -449,6 +458,7 @@ export function createPendingTextDispatch({ messageWriter, options, lastTyped, q
       };
       // the pane's event count as the read before the Enter began: whether a status came since that read (committing)
       let enterMark = pending.mark(paneId);
+      phase("delay_done");
       let beforeEnter = await pendingContext(owner, paneId, lease, identity, true, agentOnly).catch(enterRefused);
       let copilotWorking: boolean | undefined;
       if (native && agent === "copilot" && (context.working || beforeEnter.working)) {
@@ -462,6 +472,7 @@ export function createPendingTextDispatch({ messageWriter, options, lastTyped, q
         if (prompt === null || prompt === "waiting") enterRefused(new HerdrError("pending_wait", "Check Copilot's input in the terminal"));
         copilotWorking = prompt === "working";
       }
+      phase("context_before_enter");
       currentPane = beforeEnter.pane;
       if (automatic && (beforeEnter.working || queueHeld(paneId, false))) enterRefused(new HerdrError("pending_wait", "The agent started another turn before this queued message could be committed"));
       if ((automatic || queued) && cardWaiting(paneId)) enterRefused(new HerdrError("pending_wait", "The agent is waiting for an answer in the terminal"));
@@ -563,6 +574,7 @@ export function createPendingTextDispatch({ messageWriter, options, lastTyped, q
           if (error instanceof HerdrError && error.code === "cancelled") withCheck(error, drawn?.refusedAt());
           throw error;
         });
+      phase("entered");
       const after = await keyed?.left();
       if (after === "ours" || after === "more") unsent();
       if (after === "unread") throw new HerdrError("submit_changed", "Pending-message delivery could not be confirmed. Check the terminal before sending again.");
@@ -689,6 +701,8 @@ export function createPendingTextDispatch({ messageWriter, options, lastTyped, q
       if (queued && !wrote && error instanceof InputDraftError && error.identity) return { ok: false, ...fault, refusal: { draft: error.draft, box: error.box, identity: error.identity } };
       return { ok: false, ...fault, ...(unannounced ? { unannounced } : {}) };
     } finally {
+      phase("done");
+      try { console.info(JSON.stringify({ time: new Date().toISOString(), event: "submit.timing", agent: identity.agent ?? undefined, queue: queue === false ? "none" : queue, wrote, ...timing })); } catch {}
       delete identity.agyPasted;
       piCapacity.release(piReservation);
     }
