@@ -1476,6 +1476,22 @@ describe("incremental state machine parity and I/O (#5607)", () => {
     expect(commandHistory(s.path, limit, false)!.ends.map((end) => end.id)).toEqual(["updated"]);
   }, 10_000);
 
+  it("keeps the end of a command still asked for when more than 5000 others end before the limit", async () => {
+    const s = fixture();
+    const old = Math.floor(Date.now() / 1000) - 60;
+    let body = notice("asked-for");
+    for (let i = 0; i < 6000; i++) body += notice(`other-${i}`);
+    writeFileSync(s.path, body);
+    utimesSync(s.path, old, old);
+    const limit = s.limit();
+    // the caller names the commands it has not seen end, as claudeSubagentState does
+    commandHistory(s.path, limit, true, new Set(["asked-for"]));
+    expect(await waitCommandHistory(s.path, limit, 10_000)).toMatchObject({ complete: true });
+    const found = commandHistory(s.path, limit, false, new Set(["asked-for"]));
+    expect(found).toMatchObject({ complete: true });
+    expect(found!.ends.map((end) => end.id)).toEqual(["asked-for"]);
+  }, 15_000);
+
   it("retains completions inside the requested limit even after >5000 terminal records append past it (#5607)", async () => {
     const s = fixture();
     const old = Math.floor(Date.now() / 1000) - 60;

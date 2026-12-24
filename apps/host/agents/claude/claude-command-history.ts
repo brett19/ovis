@@ -30,6 +30,8 @@ interface Entry {
   wanted: number;
   waiters: number;
   ends: HistoryEnd[];
+  /** The commands the last caller had not seen end (claudeSubagentState's `needed`): their ends outlast MAX_ENDS. */
+  needed: ReadonlySet<string>;
   queued: boolean;
   listeners: Set<() => void>;
   failures: number;
@@ -107,7 +109,7 @@ export function commandHistory(path: string, limit: number, schedule = true, nee
     }
     entry = {
       path, session: basename(path, ".jsonl"), version, limit, offset: 0, skipping: false, cutAt: null, spans: [], checked: null, checkedThrough: 0, checkedFrom: -Infinity, checkedTick: -Infinity, check: null,
-      checkedAt: -Infinity, lastGrewAt: -Infinity, dirtySince: -Infinity, scanNext: false, checks: 0, wanted: 0, waiters: 0, ends: [], queued: false, listeners: new Set(), failures: 0, retryAt: 0, timer: null, turns: 0, restarts: 0, leasing: null,
+      checkedAt: -Infinity, lastGrewAt: -Infinity, dirtySince: -Infinity, scanNext: false, checks: 0, wanted: 0, waiters: 0, ends: [], needed: new Set(), queued: false, listeners: new Set(), failures: 0, retryAt: 0, timer: null, turns: 0, restarts: 0, leasing: null,
     };
   }
   entries.set(path, entry);
@@ -119,6 +121,7 @@ export function commandHistory(path: string, limit: number, schedule = true, nee
   }
   entry.version = version;
   entry.limit = Math.max(entry.limit, limit);
+  if (needed !== undefined) entry.needed = needed;
   const found = evidence(entry, limit, needed, since);
   if (schedule) enqueue(entry);
   return found;
@@ -518,9 +521,18 @@ function trimEnds(entry: Entry): void {
     if (end.to <= entry.limit) prefix.push(end);
     else tail.push(end);
   }
-  if (prefix.length > MAX_ENDS) prefix.splice(0, prefix.length - MAX_ENDS);
-  if (tail.length > MAX_ENDS) tail.splice(0, tail.length - MAX_ENDS);
-  entry.ends = [...prefix, ...tail];
+  entry.ends = [...newest(prefix, entry.needed), ...newest(tail, entry.needed)];
+}
+
+/**
+ * The last MAX_ENDS of `ends`, and the end of any command still asked for wherever it lies: a session that ran thousands
+ * of background commands (one Claude with many subagents) would otherwise lose the end of a long-running one, which then
+ * counted as running for good.
+ */
+function newest(ends: HistoryEnd[], needed: ReadonlySet<string>): HistoryEnd[] {
+  if (ends.length <= MAX_ENDS) return ends;
+  const cut = ends.length - MAX_ENDS;
+  return ends.filter((end, at) => at >= cut || needed.has(end.id));
 }
 
 function terminals(entry: Entry, bytes: Buffer, from: number, to: number, stop: number): number {
