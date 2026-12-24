@@ -26,6 +26,8 @@ interface Tracked {
   turns?: Turns | undefined;
   quiet?: { path: string; id: string; size: number };
   watch: string[];
+  /** when a herdr busy signal last read the state again (pollSoon) */
+  herdrPolledAt?: number;
 }
 
 let taskReadSequence = 0;
@@ -49,6 +51,8 @@ interface Barrier { size: number; at: number }
  * no work.
  */
 const BUSY_HOLD_MS = 5000;
+/** The least time between two reads of the whole state that herdr's busy signals ask for (pollSoon). */
+export const HERDR_POLL_MS = 1000;
 
 interface Claim { turn: number; barriers: Barrier[]; held: Barrier[] }
 
@@ -75,6 +79,7 @@ export class ClaudeSubagentStatus {
   private readonly lookups = new Map<string, { key: string }>();
   private readonly deferred = new Map<string, Signal[]>();
   private timer: ReturnType<typeof setInterval> | null = null;
+  private readonly herdrPolls = new Map<string, ReturnType<typeof setTimeout>>();
   private stopped = false;
   private refreshing: Promise<void> | null = null;
   private timerPolling = false;
@@ -107,6 +112,8 @@ export class ClaudeSubagentStatus {
     this.deferred.clear();
     this.queued = null;
     if (this.timer !== null) clearInterval(this.timer);
+    for (const timer of this.herdrPolls.values()) clearTimeout(timer);
+    this.herdrPolls.clear();
     this.timer = null;
   }
 
@@ -191,7 +198,32 @@ export class ClaudeSubagentStatus {
     if (!tracked) return;
     tracked.epoch += 1;
     tracked.sig = null;
-    this.poll(paneId);
+    if (source === "herdr") this.pollSoon(paneId, tracked);
+    else this.poll(paneId);
+  }
+
+  /**
+   * herdr says a busy Claude is working on each status event, many a second. Each signal is matched at once; the
+   * whole state is read again at most once in HERDR_POLL_MS for them, the next one after it, not on every one.
+   */
+  private pollSoon(paneId: string, tracked: Tracked): void {
+    const wait = (tracked.herdrPolledAt ?? -Infinity) + HERDR_POLL_MS - this.now();
+    if (wait <= 0) {
+      tracked.herdrPolledAt = this.now();
+      this.poll(paneId);
+      return;
+    }
+    if (this.herdrPolls.has(paneId)) return;
+    const timer = setTimeout(() => {
+      this.herdrPolls.delete(paneId);
+      if (this.stopped || this.panes.get(paneId) !== tracked) return;
+      tracked.herdrPolledAt = this.now();
+      tracked.epoch += 1;
+      tracked.sig = null;
+      this.poll(paneId);
+    }, wait);
+    timer.unref?.();
+    this.herdrPolls.set(paneId, timer);
   }
 
   quiet(paneId: string, event: boolean): void {

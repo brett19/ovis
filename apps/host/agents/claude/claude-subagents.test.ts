@@ -15,7 +15,7 @@ import { commandHistory, commandHistorySize, holdCommandHistory, waitCommandHist
 import { runFileTask } from "../../services/files/file-tasks.ts";
 import { backgroundAgentDetail, validDetailId } from "./claude-subagent-detail.ts";
 import { detailIo, heldFolder, intact, plain, readLines } from "./claude-subagent-files.ts";
-import { ClaudeSubagentStatus, LOOP_HOLD_MS } from "./claude-subagent-status.ts";
+import { ClaudeSubagentStatus, HERDR_POLL_MS, LOOP_HOLD_MS } from "./claude-subagent-status.ts";
 
 const newDir = tempFolders();
 afterEach(() => {
@@ -78,6 +78,26 @@ function session() {
 const ids = (path: string, live = true) => claudeSubagentState(path, live, NOW).tasks.map((task) => `${task.id}:${task.status}`);
 
 describe("claudeSubagentState", () => {
+  it("reads each task's time once, not on each comparison of its sort, for thousands that ended", () => {
+    const s = session();
+    const count = 2000;
+    // ended in another order than they began (a permutation of the launch order), so the sort has work to do
+    const endMinute = (i: number): number => 41 + ((i * 7919) % count) * 0.009;
+    for (let i = 0; i < count; i++) s.bash(`done${i}`, i * 0.02);
+    for (let i = 0; i < count; i++) s.notify(`done${i}`, endMinute(i), { summary: "Background command \"bun test\" completed (exit code 0)", carriers: ["queue"] });
+    for (const [i, minute] of [[2, 45], [0, 41], [1, 43]] as const) s.bash(`live${i}`, minute);
+    const newest = Array.from({ length: count }, (_, i) => i).sort((a, b) => endMinute(b) - endMinute(a)).slice(0, 10);
+    const first = claudeSubagentState(s.path, true, NOW).tasks.map((task) => `${task.id}:${task.status}`);
+    // the running ones oldest first, then the ten that ended last
+    expect(first).toEqual(["live0:running", "live1:running", "live2:running", ...newest.map((i) => `done${i}:completed`)]);
+    const parse = spyOn(Date, "parse");
+    try {
+      expect(claudeSubagentState(s.path, true, NOW).tasks.map((task) => `${task.id}:${task.status}`)).toEqual(first);
+      // twice a task: when it began and when it ended. A sort that parses on each comparison reads over 20 a task here
+      expect(parse.mock.calls.length).toBeLessThanOrEqual(count * 3);
+    } finally { parse.mockRestore(); }
+  });
+
   it("lists a subagent nothing has ended as running, with what its transcript says", () => {
     const s = session();
     s.agent("a1", { description: "Review the parser", type: "reviewer", steps: [[1, 10], [2, 30]] });
@@ -894,6 +914,26 @@ describe("taskNotification", () => {
 
 describe("ClaudeSubagentStatus", () => {
   const pane = (id: string, agent: string | null, session = "s1"): HerdrPane => ({ pane_id: id, agent, agent_session: { agent: agent ?? "", kind: "id", source: "hook", value: session }, cwd: "/work", agent_status: "idle", focused: false, revision: 1 }) as HerdrPane;
+
+  it("reads the state again at most once a HERDR_POLL_MS for herdr's busy signals, and once after them", async () => {
+    const s = session();
+    s.bash("b1", 2);
+    let now = NOW;
+    const status = new ClaudeSubagentStatus({ resolve: async () => ({ path: s.path, startedAt: null }), onChange: () => undefined, now: () => now });
+    await status.refresh([pane("p1", "claude")]);
+    const polls = spyOn(status, "poll");
+    try {
+      for (let n = 0; n < 20; n++) status.busy("p1", "herdr");
+      expect(polls).toHaveBeenCalledTimes(1);
+      // a chat send's signal is read at once
+      status.busy("p1", "chat", Date.parse(at(3)));
+      expect(polls).toHaveBeenCalledTimes(2);
+      now += HERDR_POLL_MS;
+      await Bun.sleep(HERDR_POLL_MS + 50);
+      expect(polls).toHaveBeenCalledTimes(3);
+      expect(status.countOf("p1")).toBe(1);
+    } finally { polls.mockRestore(); status.stop(); }
+  });
 
   it("keeps task-list reads bound to a pane lifetime across process replacement and close/reopen", async () => {
     const s = session();
