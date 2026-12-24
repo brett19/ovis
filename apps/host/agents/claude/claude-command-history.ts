@@ -8,6 +8,9 @@ export interface HistoryVersion { id: string; size: number; mtimeMs: number }
 export interface HistoryEvidence { version: HistoryVersion; through: number; complete: boolean; ends: HistoryEnd[] }
 export type HistoryEnd = CommandEnd & { from: number; to: number; digest: bigint };
 
+/** One check: the byte ranges it still hashes again, and the version it vouches for once they all match. */
+interface CheckPass { parts: { from: number; to: number }[]; rotorNext: number | null; version: HistoryVersion; at: number; tick: number }
+
 interface Entry {
   path: string;
   session: string;
@@ -21,7 +24,9 @@ interface Entry {
   checkedThrough: number;
   checkedFrom: number;
   checkedTick: number;
-  check: { next: number; version: HistoryVersion; at: number; tick: number } | null;
+  check: CheckPass | null;
+  /** Where the next sampled check's walk over the older bytes begins (CHECK_BYTES). */
+  rotor: number;
   checkedAt: number;
   lastGrewAt: number;
   dirtySince: number;
@@ -52,6 +57,14 @@ const SLICE_MS = 4;
  */
 const READ_MS = 10_000;
 const CHECK_INTERVAL_MS = 5000;
+/**
+ * Claude only appends to its transcript. A check of a long one hashes again the last CHUNK it scanned, where an
+ * unfinished or rewritten write lands, and only this much of the older bytes, a further part on each check: a full
+ * pass of a 6.7 GB transcript every CHECK_INTERVAL_MS read 1.3 GB/s on the event loop and slowed every send and
+ * conversation update of that server. A rewrite of older bytes is still found, once the walk reaches them. A
+ * transcript this short, and an explicit wait (Chat Tasks), is checked whole every time.
+ */
+export const CHECK_BYTES = 32 * 1024 * 1024;
 /**
  * Maximum delay before a background full prefix verification runs after append-only growth (#5607).
  * Growth that goes quiet verifies after CHECK_INTERVAL_MS (5 s); continuous appends still verify the
@@ -106,7 +119,7 @@ export function commandHistory(path: string, limit: number, schedule = true, nee
       discard(old);
     }
     entry = {
-      path, session: basename(path, ".jsonl"), version, limit, offset: 0, skipping: false, cutAt: null, spans: [], checked: null, checkedThrough: 0, checkedFrom: -Infinity, checkedTick: -Infinity, check: null,
+      path, session: basename(path, ".jsonl"), version, limit, offset: 0, skipping: false, cutAt: null, spans: [], checked: null, checkedThrough: 0, checkedFrom: -Infinity, checkedTick: -Infinity, check: null, rotor: 0,
       checkedAt: -Infinity, lastGrewAt: -Infinity, dirtySince: -Infinity, scanNext: false, checks: 0, wanted: 0, waiters: 0, ends: [], queued: false, listeners: new Set(), failures: 0, retryAt: 0, timer: null, turns: 0, restarts: 0, leasing: null,
     };
   }
@@ -480,6 +493,7 @@ function restart(entry: Entry): void {
   entry.checkedFrom = -Infinity;
   entry.checkedTick = -Infinity;
   entry.check = null;
+  entry.rotor = 0;
   entry.lastGrewAt = -Infinity;
   entry.dirtySince = -Infinity;
   entry.ends = [];
@@ -540,39 +554,64 @@ function terminals(entry: Entry, bytes: Buffer, from: number, to: number, stop: 
   }
 }
 
+/** The first span that holds bytes at or past `at`. */
+function spanAt(entry: Entry, at: number): number {
+  let low = 0, high = entry.spans.length;
+  while (low < high) {
+    const mid = (low + high) >> 1;
+    if (entry.spans[mid]!.end > at) high = mid; else low = mid + 1;
+  }
+  return low;
+}
+const spanStart = (entry: Entry, index: number): number => index === 0 ? 0 : entry.spans[index - 1]!.end;
+
+function checkPass(entry: Entry, now: HistoryVersion): CheckPass {
+  const at = Date.now();
+  const pass = { version: now, at, tick: performance.now() };
+  if (entry.waiters > 0 || entry.offset <= CHECK_BYTES) return { ...pass, parts: [{ from: 0, to: Infinity }], rotorNext: null };
+  const tail = Math.max(0, entry.offset - CHUNK);
+  const from = entry.rotor < tail ? entry.rotor : 0;
+  const to = Math.min(from + CHECK_BYTES, tail);
+  return { ...pass, parts: [{ from, to }, { from: tail, to: Infinity }], rotorNext: to };
+}
+
+/** The spans one read of a check takes from `first`: up to CHUNK of them, none that begins at or past `to`. */
+function batchFrom(entry: Entry, first: number, to: number): number {
+  const start = spanStart(entry, first);
+  let last = first;
+  while (last + 1 < entry.spans.length && entry.spans[last + 1]!.end - start <= CHUNK && entry.spans[last]!.end < to) last++;
+  return last;
+}
+
 async function check(entry: Entry, file: TranscriptFile, now: HistoryVersion, stop: number): Promise<boolean> {
-  if (entry.check === null) { entry.checkedAt = Date.now(); entry.check = { next: 0, version: now, at: entry.checkedAt, tick: performance.now() }; entry.checks++; }
+  if (entry.check === null) { entry.check = checkPass(entry, now); entry.checkedAt = entry.check.at; entry.checks++; }
   const pass = entry.check;
-  while (pass.next < entry.spans.length) {
-    const start = pass.next === 0 ? 0 : entry.spans[pass.next - 1]!.end;
-    let last = pass.next;
-    while (last + 1 < entry.spans.length && entry.spans[last + 1]!.end - start <= CHUNK) last++;
+  while (pass.parts.length > 0) {
+    const part = pass.parts[0]!;
+    const first = spanAt(entry, part.from);
+    if (first >= entry.spans.length || spanStart(entry, first) >= part.to) { pass.parts.shift(); continue; }
+    const start = spanStart(entry, first);
+    const last = batchFrom(entry, first, part.to);
     const batchEnd = entry.spans[last]!.end;
     const bytes = await file.window(start, batchEnd - start);
     if (entry.check !== pass) return true;
-    if (last + 1 < entry.spans.length && entry.listeners.size > 0) {
-      const nextStart = batchEnd;
-      let nextLast = last + 1;
-      while (nextLast + 1 < entry.spans.length && entry.spans[nextLast + 1]!.end - nextStart <= CHUNK) nextLast++;
-      file.ahead(nextStart, entry.spans[nextLast]!.end - nextStart);
+    if (last + 1 < entry.spans.length && batchEnd < part.to && entry.listeners.size > 0) {
+      file.ahead(batchEnd, entry.spans[batchFrom(entry, last + 1, part.to)]!.end - batchEnd);
     }
     if (bytes.length !== batchEnd - start) return false;
     let cursor = start;
-    for (let index = pass.next; index <= last; index++) {
+    for (let index = first; index <= last; index++) {
       const span = entry.spans[index]!;
       if (BigInt(Bun.hash.xxHash3(bytes.subarray(cursor - start, span.end - start))) !== span.digest) return false;
       cursor = span.end;
     }
-    if (last > pass.next) {
-      entry.spans.splice(pass.next, last - pass.next + 1, { end: batchEnd, digest: BigInt(Bun.hash.xxHash3(bytes)) });
-      pass.next++;
-    } else {
-      pass.next = last + 1;
-    }
+    if (last > first) entry.spans.splice(first, last - first + 1, { end: batchEnd, digest: BigInt(Bun.hash.xxHash3(bytes)) });
+    part.from = batchEnd;
     if (performance.now() >= stop) break;
   }
-  if (pass.next >= entry.spans.length) {
+  if (pass.parts.length === 0) {
     entry.check = null;
+    if (pass.rotorNext !== null) entry.rotor = pass.rotorNext;
     entry.checked = pass.version;
     entry.checkedThrough = entry.offset;
     entry.checkedFrom = pass.at;

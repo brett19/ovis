@@ -5,7 +5,7 @@ import * as fsp from "node:fs/promises";
 import { appendFileSync, chmodSync, closeSync, mkdirSync, openSync, readFileSync, renameSync, statSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import type { HerdrPane } from "../../../../packages/protocol/protocol.ts";
-import { commandHistory, commandHistorySettled, commandHistorySize, historyVersion, holdCommandHistory, resetCommandHistory, waitCommandHistory, watchCommandHistory } from "./claude-command-history.ts";
+import { CHECK_BYTES, commandHistory, commandHistorySettled, commandHistorySize, historyVersion, holdCommandHistory, resetCommandHistory, waitCommandHistory, watchCommandHistory } from "./claude-command-history.ts";
 import { ClaudeSubagentStatus } from "./claude-subagent-status.ts";
 import { forgetSubagents, wholeClaudeSubagents } from "./claude-subagents.ts";
 import { scanClaudeTasks } from "./claude-task-scan.ts";
@@ -1494,4 +1494,61 @@ describe("incremental state machine parity and I/O (#5607)", () => {
     expect(after!.complete).toBe(true);
     expect(after!.ends.map((end) => end.id)).toEqual(["prefix-keep"]);
   }, 15_000);
+  describe("a transcript longer than CHECK_BYTES", () => {
+    const line = json({ type: "progress", value: "x".repeat(4096) });
+    // a completion of the same length as `line`, written over one of them
+    const sameLength = (id: string): string => {
+      const bare = json({ type: "queue-operation", operation: "enqueue", timestamp: "2026-10-01T12:00:00.000Z", content: `<task-notification><task-id>${id}</task-id><status>completed</status><summary>Background command finished</summary></task-notification>`, pad: "" });
+      const padded = bare.replace('"pad":""', `"pad":"${"y".repeat(line.length - bare.length)}"`);
+      expect(padded.length).toBe(line.length);
+      return padded;
+    };
+    async function watched(rewriteAt: (size: number) => number, id: string) {
+      const s = fixture("long.jsonl");
+      const lines = Math.ceil((CHECK_BYTES + 16 * 1024 * 1024) / line.length);
+      writeFileSync(s.path, line.repeat(lines));
+      const old = Math.floor(Date.now() / 1000) - 60;
+      utimesSync(s.path, old, old);
+      let clockNow = Date.now();
+      const clock = spyOn(Date, "now").mockImplementation(() => clockNow);
+      release.push(() => clock.mockRestore());
+      expect(await waitCommandHistory(s.path, s.limit())).toMatchObject({ complete: true, ends: [] });
+      let bytes = 0;
+      wrapReads((_, work) => (file) => work({ ...file, window: async (position, length) => { const raw = await file.window(position, length); bytes += raw.length; return raw; } }));
+      release.push(watchCommandHistory(s.path, () => {})!);
+      const size = s.limit();
+      patchAt(s.path, Math.floor(rewriteAt(size) / line.length) * line.length, sameLength(id));
+      // what each check before the one that found it read, and the first check (a pass that read more than its append)
+      const passes: number[] = [];
+      let firstCheck: number | null = null;
+      for (let pass = 1; pass <= 8; pass++) {
+        bytes = 0;
+        clockNow += 16_000;
+        appendFileSync(s.path, json({ type: "progress", value: pass }));
+        commandHistory(s.path, s.limit(), true);
+        await commandHistorySettled();
+        if (bytes > 64 * 1024) firstCheck ??= pass;
+        if (commandHistory(s.path, s.limit(), false)!.ends.some((end) => end.id === id)) return { found: pass, firstCheck, passes, size };
+        passes.push(bytes);
+      }
+      return { found: null, firstCheck, passes, size };
+    }
+
+    it("checks its last bytes on every check, and finds a rewrite there on the first", async () => {
+      const { found, firstCheck, size } = await watched((size) => size - 64 * 1024, "tail");
+      expect(size).toBeGreaterThan(CHECK_BYTES);
+      expect(firstCheck).not.toBeNull();
+      expect(found).toBe(firstCheck);
+    }, 30_000);
+
+    it("checks its older bytes a part at a time, and still finds a rewrite there", async () => {
+      // past the first part of the walk: found by a later check, none of which reads the whole transcript
+      const { found, firstCheck, passes, size } = await watched(() => CHECK_BYTES + 4 * 1024 * 1024, "older");
+      expect(firstCheck).not.toBeNull();
+      expect(found).not.toBeNull();
+      expect(found!).toBeGreaterThan(firstCheck!);
+      for (const read of passes) expect(read).toBeLessThanOrEqual(CHECK_BYTES + 3 * 1024 * 1024);
+      expect(Math.max(...passes)).toBeLessThan(size);
+    }, 30_000);
+  });
 });
