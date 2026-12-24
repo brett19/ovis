@@ -28,7 +28,11 @@ export class ConversationRefresh {
   private soonDue: { from: number; ms: number } | null = null;
   private readonly pages: (() => Promise<void>)[] = [];
   private readonly waiters: (() => void)[] = [];
-  /** when the oldest change notice no finished read has answered yet arrived (performance.now()), or null */
+  /**
+   * since when the oldest change notice no finished read has answered yet has waited (performance.now()), or null: from
+   * its arrival, or from when the cadence lets the next read start, if that is later. A notice that only waits out the
+   * cadence is not behind: a busy agent's transcript changes every second, and its Chat would always say it updates.
+   */
   private unanswered: number | null = null;
   /** the oldest notice that came while a read was running: that read may have started before the change */
   private duringRead: number | null = null;
@@ -126,7 +130,7 @@ export class ConversationRefresh {
     if (this.read === null) return;
     const now = performance.now();
     if (this.running) this.duringRead ??= now;
-    if (this.unanswered === null) this.answered(now);
+    if (this.unanswered === null) this.answered(this.running ? now : Math.max(now, this.newestAt + this.invalidationDelay()));
     if (this.invalidated) return;
     this.invalidated = true;
     this.clearTimer();
@@ -237,7 +241,8 @@ export class ConversationRefresh {
           if (!current.signal.aborted && !this.failedRead && this.read !== null) {
             const next = this.duringRead;
             this.duringRead = null;
-            this.answered(next);
+            // the read that answers it starts after this one, and no sooner than the cadence lets it
+            this.answered(next === null ? null : Math.max(next, performance.now(), this.newestAt + this.invalidationDelay()));
           }
           scope.removeEventListener("abort", end);
           if (this.current === current) this.current = null;

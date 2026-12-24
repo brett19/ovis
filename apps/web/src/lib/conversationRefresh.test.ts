@@ -232,17 +232,59 @@ describe("ConversationRefresh's unanswered change notices", () => {
     expect(heard).toEqual([null, 100]);
     reads.shift()!();
     await flushMicrotasks();
-    expect(heard).toEqual([null, 100]);
+    // from here it waits for the next read, which the cadence starts a second after the last one
+    expect(heard).toEqual([null, 100, INVALIDATION_MS]);
 
     // the read after it answers it
-    await advanceTo(100 + INVALIDATION_MS);
+    await advanceTo(INVALIDATION_MS);
     await flushMicrotasks();
     expect(reads).toHaveLength(1);
     reads.shift()!();
     await flushMicrotasks();
-    expect(heard).toEqual([null, 100, null]);
+    expect(heard).toEqual([null, 100, INVALIDATION_MS, null]);
 
     unsubscribe();
+    refresh.stop();
+  });
+
+  it("counts no wait a notice only spends on the cadence, though notices keep coming", async () => {
+    installClock();
+    const refresh = new ConversationRefresh();
+    refresh.setPushes(true);
+    refresh.setRead(async () => {});
+    let since: number | null = null;
+    refresh.onUnanswered((at) => { since = at; });
+    await refresh.refreshed();
+    let longest = 0;
+    // a busy agent's transcript: a change every 300 ms, against reads at most one a second
+    for (let at = 100; at <= 10_000; at += 100) {
+      await advanceTo(at);
+      await flushMicrotasks();
+      if (at % 300 === 100) refresh.invalidate();
+      if (since !== null) longest = Math.max(longest, at - since);
+    }
+    expect(longest).toBeLessThan(600);
+    refresh.stop();
+  });
+
+  it("counts the wait of a read that is slow to come back", async () => {
+    installClock();
+    const refresh = new ConversationRefresh();
+    refresh.setPushes(true);
+    const reads: (() => void)[] = [];
+    refresh.setRead(() => new Promise<void>((done) => reads.push(done)));
+    let since: number | null = null;
+    refresh.onUnanswered((at) => { since = at; });
+    await advanceTo(2_000);
+    refresh.invalidate();
+    await flushMicrotasks();
+    expect(reads).toHaveLength(1);
+    // the read the notice started is still out 3 s later: the Chat is behind
+    await advanceTo(5_000);
+    expect(since).toBe(2_000);
+    reads.shift()!();
+    await flushMicrotasks();
+    expect(since).toBeNull();
     refresh.stop();
   });
 
