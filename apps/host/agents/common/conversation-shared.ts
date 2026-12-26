@@ -136,6 +136,8 @@ export type RecognizedConversation = {
    */
   abandoned?: { count: number; branches: number; summary: string | null } | undefined;
   transcript_bytes?: number;
+  /** ConversationResponse.queued */
+  queued?: string[];
   history_id: string;
   version: string;
   /** The account the pane's agent runs as. For the route alone, which tells it only to a caller the usage list tells it (pane-routes.ts) */

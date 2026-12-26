@@ -24,7 +24,7 @@ import type { LiveScan, SettledTurns, LiveTranscriptTurn } from "./transcript-pa
 
 export const writtenSessions = new Set<string>();
 
-export const cache = new Map<string, { source: RecognizedConversation["source"]; signature: string; turns: ConversationTurn[]; metadata: ConversationMetadata; cursor: string | null; abandoned?: { count: number; branches: number; summary: string | null } | undefined }>();
+export const cache = new Map<string, { source: RecognizedConversation["source"]; signature: string; turns: ConversationTurn[]; metadata: ConversationMetadata; cursor: string | null; abandoned?: { count: number; branches: number; summary: string | null } | undefined; queued?: string[] }>();
 export const transcriptRevisions = new Map<string, TranscriptRevision>();
 
 export const uncheckedGrowths = new Map<string, true>();

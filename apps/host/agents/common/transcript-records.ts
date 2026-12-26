@@ -407,6 +407,8 @@ export function toolSummary(name: string, input: Record<string, unknown>): strin
 export interface TranscriptParser {
   write(text: string): void;
   snapshot(tail?: string): ConversationTurn[];
+  /** Messages the agent holds in its own queue that no turn has taken in yet (ConversationResponse.queued). */
+  queued?(): string[];
 }
 
 /** `images`: the pictures of prompts and tool results are named, inline ones (pi) and, with `blobs`,

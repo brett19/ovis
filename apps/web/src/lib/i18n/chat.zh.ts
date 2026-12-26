@@ -338,4 +338,6 @@ export const CHAT_ZH: Record<string, string> = {
   "Actions for {name}": "{name} 的操作",
   "Cancel task": "取消任务",
   "Cancelled": "已取消",
+  "Queued in {agent}": "在 {agent} 的队列中",
+  "Queued": "在队列中",
 };

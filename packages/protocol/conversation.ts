@@ -256,4 +256,10 @@ export interface ConversationResponse {
    * Hermes, dsh), where the chat says the size is unknown.
    */
   transcript_bytes?: number;
+  /**
+   * Messages the agent holds in its own queue that no turn has taken in yet, oldest first: Claude Code's, typed in its
+   * terminal (or sent there) while it works. Each becomes a user turn once a turn takes it in, and leaves this list.
+   * Absent when none, on an older page, and from agents and bridges that do not tell.
+   */
+  queued?: string[];
 }

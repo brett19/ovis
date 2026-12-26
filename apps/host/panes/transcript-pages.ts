@@ -179,7 +179,7 @@ const LIVE_TURN_BYTES = 2 * TRANSCRIPT_WINDOW_BYTES;
 const liveTurnBudget = (source: StreamSource) => source === "omo-transcript" ? "omo"
   : source === "pi-transcript" ? "pi" : "codex-omp-claude";
 
-function incrementalLiveTurn(path: string, stream: TranscriptStream, source: StreamSource, start: number, before: SettledTurns, createParser: NonNullable<StreamReader["incremental"]>): { turns: ConversationTurn[]; metadata: ConversationMetadata } {
+function incrementalLiveTurn(path: string, stream: TranscriptStream, source: StreamSource, start: number, before: SettledTurns, createParser: NonNullable<StreamReader["incremental"]>): { turns: ConversationTurn[]; metadata: ConversationMetadata; queued?: string[] } {
   let cached = liveTranscriptTurns.get(path);
   if (cached && (cached.source !== source || cached.id !== stream.id || cached.start !== start
     || cached.pageStart !== before.start || cached.prefixBoundary !== before.tail || cached.piAgentDir !== before.piAgentDir || cached.catalogs !== before.catalogs || cached.scanned > stream.length
@@ -249,7 +249,8 @@ function incrementalLiveTurn(path: string, stream: TranscriptStream, source: Str
     entries -= 1;
     retained -= turn.scanned - turn.start;
   }
-  return { turns: cached.parser.snapshot(tail), metadata: parseConversationMetadata(tail, source, cached.metadata, cached.piAgentDir, { ...cached.fold }) };
+  const queued = cached.parser.queued?.() ?? [];
+  return { turns: cached.parser.snapshot(tail), metadata: parseConversationMetadata(tail, source, cached.metadata, cached.piAgentDir, { ...cached.fold }), ...(queued.length > 0 ? { queued } : {}) };
 }
 
 function metadataHead(path: string, stream: TranscriptStream, source: RecognizedConversation["source"], start: number): string {
@@ -274,7 +275,7 @@ function metadataHead(path: string, stream: TranscriptStream, source: Recognized
   return [readStream(stream, stream.floor, end).toString("utf8"), ...later].join("\n");
 }
 
-function liveTurns(path: string, stream: TranscriptStream, source: StreamSource, start: number, starts: number[], piAgentDir?: string | null): { turns: ConversationTurn[]; metadata: ConversationMetadata } {
+function liveTurns(path: string, stream: TranscriptStream, source: StreamSource, start: number, starts: number[], piAgentDir?: string | null): { turns: ConversationTurn[]; metadata: ConversationMetadata; queued?: string[] } {
   const last = Math.max(start, starts[starts.length - 1] ?? start);
   const key = `${path}\0${source}\0${start}`;
   const catalogs = source === "pi-transcript" && piAgentDir !== null ? piCatalogVersion(piAgentDir) : undefined;
@@ -305,7 +306,7 @@ function liveTurns(path: string, stream: TranscriptStream, source: StreamSource,
   const createParser = transcriptReader(source).incremental;
   if (createParser) {
     const live = incrementalLiveTurn(path, stream, source, last, settled, createParser);
-    return { turns: [...settled.turns, ...live.turns], metadata: live.metadata };
+    return { turns: [...settled.turns, ...live.turns], metadata: live.metadata, ...(live.queued ? { queued: live.queued } : {}) };
   }
   const text = readStream(stream, last, stream.length).toString("utf8");
   return { turns: [...settled.turns, ...parseTurns(source, path, text, new Map(settled.taskTitles), new Set(settled.noticed))], metadata: parseConversationMetadata(text, source, settled.metadata, piAgentDir, { ...settled.fold }) };
@@ -400,14 +401,14 @@ function transcriptPageRead(source: StreamSource, path: string, page: Conversati
   const version = answerVersion(key, signature);
   const size = page.before === undefined ? { transcript_bytes: stat.size } : {};
   if (cached?.signature === signature) {
-    return { source, turns: cached.turns, metadata: cached.metadata, cursor: cached.cursor, abandoned: cached.abandoned, history_id: stream.id, version, ...size };
+    return { source, turns: cached.turns, metadata: cached.metadata, cursor: cached.cursor, abandoned: cached.abandoned, ...(cached.queued ? { queued: cached.queued } : {}), history_id: stream.id, version, ...size };
   }
 
   let start: number;
   let text: string;
   let head = "";
   let cursor: string | null;
-  let live: { turns: ConversationTurn[]; metadata: ConversationMetadata } | null = null;
+  let live: { turns: ConversationTurn[]; metadata: ConversationMetadata; queued?: string[] } | null = null;
   try {
     if (page.before !== undefined) {
       const before = parseCursor(stream, page.before);
@@ -446,6 +447,7 @@ function transcriptPageRead(source: StreamSource, path: string, page: Conversati
   cache.delete(key);
   const leaf = projection && "leaf" in projection ? projection.leaf : undefined;
   const abandoned = source === "pi-transcript" ? piAbandonedTurns(path, stat.size, leaf) ?? undefined : undefined;
-  rememberPage(cache, key, { source, signature, turns, metadata, cursor, abandoned }, 32);
-  return { source, turns, metadata, cursor, abandoned, history_id: stream.id, version, ...size };
+  const queued = live?.queued;
+  rememberPage(cache, key, { source, signature, turns, metadata, cursor, abandoned, ...(queued ? { queued } : {}) }, 32);
+  return { source, turns, metadata, cursor, abandoned, ...(queued ? { queued } : {}), history_id: stream.id, version, ...size };
 }

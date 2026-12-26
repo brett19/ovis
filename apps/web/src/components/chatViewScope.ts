@@ -180,6 +180,7 @@ export interface ChatViewScope {
   setState: Setter<ChatState>;
   settledSends: RefObject<ReturnType<typeof settleWaitingSends> | undefined>;
   setTranscriptBytes: Setter<number | null>;
+  setQueued: Setter<readonly string[]>;
   showAnswer: (conversation: ConversationResponse, next: ChatState, moved?: readonly ConversationTurn[], fromCache?: boolean) => void;
   showAnswerDetails: (conversation: ConversationResponse) => void;
   shownAt: RefObject<number>;

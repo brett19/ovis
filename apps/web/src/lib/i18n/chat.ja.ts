@@ -338,4 +338,6 @@ export const CHAT_JA: Record<string, string> = {
   "Actions for {name}": "{name} の操作",
   "Cancel task": "タスクをキャンセル",
   "Cancelled": "キャンセルしました",
+  "Queued in {agent}": "{agent} のキューで待機中",
+  "Queued": "キューで待機中",
 };
