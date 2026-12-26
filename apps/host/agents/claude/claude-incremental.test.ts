@@ -422,3 +422,58 @@ describe("a subagent's hand-back through the page reader (#3658)", () => {
     expect(tasks(turns).map((task) => task.result)).toEqual([pointer.trim()]);
   });
 });
+
+describe("messages Claude Code holds in its own queue", () => {
+  const roots: string[] = [];
+  afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); forgetTranscriptState(); });
+  const op = (operation: "enqueue" | "dequeue" | "remove", content?: string, reason?: string) =>
+    ({ type: "queue-operation", operation, ...(content === undefined ? {} : { content }), ...(reason === undefined ? {} : { reason }) });
+  const absorbed = (prompt: string) => ({ type: "attachment", attachment: { type: "queued_command", prompt, commandMode: "prompt", origin: { kind: "human" } } });
+  const stop = { type: "user", message: { role: "user", content: [{ type: "text", text: "[Request interrupted by user]" }] } };
+  const working = [user("Build it"), assistant([call("t1", "Bash", { command: "make" })], "tool_use")];
+  const queuedAfter = (...records: unknown[]): string[] => {
+    const parser = createClaudeTranscriptParser();
+    parser.write(`${jsonl(...working, ...records)}\n`);
+    return parser.queued?.() ?? [];
+  };
+
+  it("holds a message typed while Claude works until a turn takes it in", () => {
+    expect(queuedAfter(op("enqueue", "also run the tests"))).toEqual(["also run the tests"]);
+    expect(queuedAfter(op("enqueue", "also run the tests"), op("remove", "also run the tests", "absorbed_mid_turn"), absorbed("also run the tests"))).toEqual([]);
+    expect(queuedAfter(op("enqueue", "also run the tests"), op("dequeue"), user("also run the tests"))).toEqual([]);
+  });
+
+  it("keeps the order, and takes the oldest at a dequeue", () => {
+    expect(queuedAfter(op("enqueue", "first"), op("enqueue", "second"))).toEqual(["first", "second"]);
+    expect(queuedAfter(op("enqueue", "first"), op("enqueue", "second"), op("dequeue"))).toEqual(["second"]);
+    expect(queuedAfter(op("enqueue", "first"), op("enqueue", "second"), op("remove", "second", "absorbed_mid_turn"))).toEqual(["first"]);
+  });
+
+  it("shows no task notice or other session's message, and lets a remove take an enqueue that named no text", () => {
+    const notice = notification("b1", "toolu_b1", "done", "completed", 'Background command "make" completed (exit code 0)');
+    expect(queuedAfter(op("enqueue", notice), op("enqueue", '<cross-session-message from="a">hi</cross-session-message>'), op("enqueue", "mine"))).toEqual(["mine"]);
+    expect(queuedAfter(op("enqueue"), op("enqueue", "mine"), op("remove", "a message with a picture", "absorbed_mid_turn"))).toEqual(["mine"]);
+  });
+
+  it("drops what a stop, a new prompt or a clear left behind", () => {
+    expect(queuedAfter(op("enqueue", "lost"), stop)).toEqual([]);
+    expect(queuedAfter(op("enqueue", "lost"), user("a new prompt"))).toEqual([]);
+  });
+
+  it("answers the queue with the newest page, and drops it once the message is taken in", () => {
+    const root = mkdtempSync(join(tmpdir(), "ovis-claude-queue-")); roots.push(root);
+    const path = join(root, "session.jsonl");
+    writeFileSync(path, `${jsonl(...working)}\n`);
+    expect(transcriptPage("claude-transcript", path).queued).toBeUndefined();
+    appendFileSync(path, `${jsonl(op("enqueue", "also run the tests"))}\n`);
+    const held = transcriptPage("claude-transcript", path);
+    expect(held.queued).toEqual(["also run the tests"]);
+    expect(transcriptPage("claude-transcript", path).queued).toEqual(["also run the tests"]);
+    forgetTranscriptState();
+    expect(transcriptPage("claude-transcript", path).queued).toEqual(["also run the tests"]);
+    appendFileSync(path, `${jsonl(op("remove", "also run the tests", "absorbed_mid_turn"), absorbed("also run the tests"))}\n`);
+    const taken = transcriptPage("claude-transcript", path);
+    expect(taken.queued).toBeUndefined();
+    expect(taken.turns.filter((turn) => turn.role === "user").map((turn) => turn.parts[0]?.kind === "text" ? turn.parts[0].text : null)).toEqual(["Build it", "also run the tests"]);
+  });
+});

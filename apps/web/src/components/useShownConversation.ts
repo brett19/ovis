@@ -16,9 +16,9 @@ export function useShownConversation({
   onMetadataRef, pagePrompts, pagingAway, paneId, peekPaneConversation, prependAnchor, renderedState, restorePages,
   restoring, setAbandoned, setAway, setCancelledAtSend, setError, setErrorStatus, setFailures, setGoingCancel,
   setHistoryId, setLiveStream, setLoaded, setNewMessages, setOlder, setOlderCursor, setOlderState, setOutcomes,
-  setOutcomesRead, setPrompt, setRestored, setScreenRead, setSentOver, setStale, setState, setTranscriptBytes, shownAt,
+  setOutcomesRead, setPrompt, setQueued, setRestored, setScreenRead, setSentOver, setStale, setState, setTranscriptBytes, shownAt,
   shownPane, slots, slotsHistory, stickToBottom, stopRestore, wasConnected, workStatusRef
-}: Pick<ChatViewScope, "agentSession" | "agentStatus" | "burnUnclaimedSyntheticSlot" | "connected" | "enteredMoves" | "firstReplyKey" | "heldFrom" | "history" | "incarnation" | "lastAnswer" | "lastStopped" | "liveStreamRef" | "loadingOlder" | "machineId" | "olderCount" | "olderGeneration" | "onMetadataRef" | "pagePrompts" | "pagingAway" | "paneId" | "peekPaneConversation" | "prependAnchor" | "renderedState" | "restorePages" | "restoring" | "setAbandoned" | "setAway" | "setCancelledAtSend" | "setError" | "setErrorStatus" | "setFailures" | "setGoingCancel" | "setHistoryId" | "setLiveStream" | "setLoaded" | "setNewMessages" | "setOlder" | "setOlderCursor" | "setOlderState" | "setOutcomes" | "setOutcomesRead" | "setPrompt" | "setRestored" | "setScreenRead" | "setSentOver" | "setStale" | "setState" | "setTranscriptBytes" | "shownAt" | "shownPane" | "slots" | "slotsHistory" | "stickToBottom" | "stopRestore" | "wasConnected" | "workStatusRef">): { dropOlder: () => void; showAnswerDetails: ChatViewScope["showAnswerDetails"]; showAnswer: ChatViewScope["showAnswer"] } {
+}: Pick<ChatViewScope, "agentSession" | "agentStatus" | "burnUnclaimedSyntheticSlot" | "connected" | "enteredMoves" | "firstReplyKey" | "heldFrom" | "history" | "incarnation" | "lastAnswer" | "lastStopped" | "liveStreamRef" | "loadingOlder" | "machineId" | "olderCount" | "olderGeneration" | "onMetadataRef" | "pagePrompts" | "pagingAway" | "paneId" | "peekPaneConversation" | "prependAnchor" | "renderedState" | "restorePages" | "restoring" | "setAbandoned" | "setAway" | "setCancelledAtSend" | "setError" | "setErrorStatus" | "setFailures" | "setGoingCancel" | "setHistoryId" | "setLiveStream" | "setLoaded" | "setNewMessages" | "setOlder" | "setOlderCursor" | "setOlderState" | "setOutcomes" | "setOutcomesRead" | "setPrompt" | "setQueued" | "setRestored" | "setScreenRead" | "setSentOver" | "setStale" | "setState" | "setTranscriptBytes" | "shownAt" | "shownPane" | "slots" | "slotsHistory" | "stickToBottom" | "stopRestore" | "wasConnected" | "workStatusRef">): { dropOlder: () => void; showAnswerDetails: ChatViewScope["showAnswerDetails"]; showAnswer: ChatViewScope["showAnswer"] } {
   const dropOlder = (): void => {
     firstReplyKey.current = null;
     olderGeneration.current += 1; loadingOlder.current = false;
@@ -35,6 +35,8 @@ export function useShownConversation({
     setScreenRead(conversation.screen === true);
     setAbandoned(conversation.abandoned ?? null);
     setTranscriptBytes(conversation.transcript_bytes ?? null);
+    const queued = conversation.queued ?? [];
+    setQueued((was) => was.length === queued.length && was.every((text, index) => text === queued[index]) ? was : queued);
   };
 
   const showAnswer = (conversation: ConversationResponse, next: ChatState, moved: readonly ConversationTurn[] = [], fromCache = false): void => {
@@ -93,7 +95,7 @@ export function useShownConversation({
     history.current = undefined; setHistoryId(undefined); enteredMoves.current = null; shownAt.current = Date.now();
     pagingAway.current = restoring.current !== null;
     stickToBottom.current = !pagingAway.current;
-    renderedState.current = null; setState(EMPTY_STATE); liveStreamRef.current = null; setLiveStream(null); setNewMessages(false); setAway(pagingAway.current); setLoaded(false); setError(null); setErrorStatus(null); setFailures(0); setPrompt(agentStatus === "blocked" ? keptPrompt(lastPrompts.get(paneStorageId(machineId, paneId)), agentSession) : null); setAbandoned(null); setRestored(null); setOutcomes([]); setOutcomesRead(false); setScreenRead(false);
+    renderedState.current = null; setState(EMPTY_STATE); liveStreamRef.current = null; setLiveStream(null); setNewMessages(false); setAway(pagingAway.current); setLoaded(false); setError(null); setErrorStatus(null); setFailures(0); setPrompt(agentStatus === "blocked" ? keptPrompt(lastPrompts.get(paneStorageId(machineId, paneId)), agentSession) : null); setAbandoned(null); setQueued([]); setRestored(null); setOutcomes([]); setOutcomesRead(false); setScreenRead(false);
     dropOlder();
     lastAnswer.current = null;
     setSentOver(null);

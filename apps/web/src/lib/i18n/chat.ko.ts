@@ -342,4 +342,6 @@ export const CHAT_KO: Record<string, string> = {
   "{n} need you: {names}": "응답 필요 {n}개: {names}",
   "Actions for {name}": "{name} 메뉴",
   "Cancel task": "작업 취소",
+  "Queued in {agent}": "{agent} 대기열에 있음",
+  "Queued": "대기열에 있음",
 };

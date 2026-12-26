@@ -470,6 +470,11 @@ interface ClaudeParseState {
   scripts: Map<number, { part: Extract<ConversationPart, { kind: "tool" }>; text: string; delivered: Set<string> }>;
   /** Poll calls not drawn, by tool_use id, with the turn they belong to should their result hold more than output */
   polls: Map<string, { part: Extract<ConversationPart, { kind: "tool" }>; turn: ConversationTurn }>;
+  /**
+   * What Claude Code holds in its own queue, oldest first, as its `queue-operation` lines say: a message typed while it
+   * works waits there until a turn takes it in. null for an enqueue that names no text (some do).
+   */
+  queue: (string | null)[];
 }
 
 /**
@@ -484,11 +489,32 @@ function fillCard(card: OmoTaskResult, report: string): void {
   delete card.result_cut;
 }
 
+/**
+ * One `queue-operation` line, into `queue`. An enqueue adds its text; a dequeue (which names none) takes the oldest
+ * item; a remove (a turn took it in mid-turn, or a notice was dropped) takes the item with its text, else one that
+ * named no text.
+ */
+function followQueue(queue: (string | null)[], entry: { operation?: unknown; content?: unknown }): void {
+  const text = typeof entry.content === "string" ? entry.content : null;
+  if (entry.operation === "enqueue") queue.push(text);
+  else if (entry.operation === "dequeue") queue.shift();
+  else if (entry.operation === "remove") {
+    const at = text === null ? -1 : queue.indexOf(text);
+    const index = at !== -1 ? at : queue.indexOf(null);
+    if (index !== -1) queue.splice(index, 1);
+  }
+}
+
+/** The queue's messages a person typed, as the chat shows them: a task's notice or another session's message is not one. */
+function queuedMessages(queue: readonly (string | null)[]): string[] {
+  return queue.flatMap((text) => text === null || !text.trim() || taskNotification(text) !== null || /^\s*<cross-session-message\b/.test(text) ? [] : [unwrapPastes(text)]);
+}
+
 function claudeParseState(options: ClaudeTranscriptOptions): ClaudeParseState {
   return {
     turns: [], pending: new Map(), calls: new Map(), atWork: false, completed: false,
     noticed: options.noticed ?? new Set(), lastPrompt: null, peersSeen: new Set(), handbacks: new Map(),
-    codeMode: false, scripts: new Map(), polls: new Map(),
+    codeMode: false, scripts: new Map(), polls: new Map(), queue: [],
   };
 }
 
@@ -517,6 +543,8 @@ function claudeTranscriptParser(options: ClaudeTranscriptOptions, state: ClaudeP
   /** a stop ends the turn it cut short and stands as one notice where it was */
   const stopped = (ts: string | null): void => {
     state.atWork = false;
+    // Esc puts what was queued back in the input box
+    state.queue.length = 0;
     turnEnded();
     turns.push({ role: "user", ts, parts: [{ kind: "notice", text: "Stopped", source: "stopped" }] });
   };
@@ -577,6 +605,8 @@ function claudeTranscriptParser(options: ClaudeTranscriptOptions, state: ClaudeP
   };
   const pushPrompt = (turn: ConversationTurn, entry: TranscriptEntry): void => {
     turnEnded();
+    // a prompt starts only once the queue is taken in: an enqueue still held is one a restart or a stop lost
+    state.queue.length = 0;
     const { lastPrompt } = state;
     if (lastPrompt !== null && !lastPrompt.answered && typeof entry.parentUuid === "string" && entry.parentUuid === lastPrompt.parent) {
       const index = turns.indexOf(lastPrompt.turn);
@@ -590,6 +620,7 @@ function claudeTranscriptParser(options: ClaudeTranscriptOptions, state: ClaudeP
   };
 
   const fold = (entry: TranscriptEntry): void => {
+    if (entry.type === "queue-operation") followQueue(state.queue, entry);
     const peer = claudePeerNotice(entry);
     if (peer !== null) {
       const handback = claudeHandback(entry);
@@ -613,7 +644,7 @@ function claudeTranscriptParser(options: ClaudeTranscriptOptions, state: ClaudeP
       return;
     }
     if (entry.isMeta) return;
-    if (isContextClear(entry, "claude-transcript")) { turns.length = 0; pending.clear(); calls.clear(); handbacks.clear(); scripts.clear(); polls.clear(); state.lastPrompt = null; return; }
+    if (isContextClear(entry, "claude-transcript")) { state.queue.length = 0; turns.length = 0; pending.clear(); calls.clear(); handbacks.clear(); scripts.clear(); polls.clear(); state.lastPrompt = null; return; }
     const content = entry.message?.content;
     if (entry.isCompactSummary) {
       const summary = typeof content === "string" ? content
@@ -866,6 +897,7 @@ function claudeTranscriptParser(options: ClaudeTranscriptOptions, state: ClaudeP
       }
       return structuredClone(turns.filter((turn) => turn.parts.length > 0));
     },
+    queued: () => queuedMessages(state.queue),
   };
 }
 

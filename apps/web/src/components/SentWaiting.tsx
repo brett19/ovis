@@ -107,3 +107,34 @@ export function SentWaitingList({ sends, paneKey, resting = false, agent = null,
     })}
   </div>;
 }
+
+/**
+ * What the agent holds in its own queue (ConversationResponse.queued): a message typed in its terminal while it works,
+ * or one sent there, that no turn has taken in yet. It becomes a turn when one does.
+ */
+export function QueuedList({ texts, agent = null }: { texts: readonly string[]; agent?: string | null }) {
+  const t = useT();
+  const name = agent === null ? null : agentName(agent) === agent ? agentDisplayLabel(agent) : agentName(agent);
+  const label = name === null ? t("Queued") : t("Queued in {agent}", { agent: name });
+  return <div className="chat-queued-list flex flex-col self-stretch">
+    {texts.map((text, index) => <div key={`${index}:${text}`} className={`${CHAT_TURN_USER_CLS} chat-turn-waiting chat-turn-queued`} data-queued-message={index}>
+      <SentMessage text={text} capped={shouldFoldUserMessage(text)} waiting>
+        <div className={`${CHAT_TURN_META_WAITING_CLS} ${CHAT_USER_ROW_META_CLS}`}>
+          <span className="chat-queued-mark inline-flex text-text-dim text-[length:var(--chat-fs-xs)] [&_svg]:w-[1em] [&_svg]:h-[1em]" role="img" aria-label={label} title={label}><Clock aria-hidden="true" /></span>
+        </div>
+      </SentMessage>
+    </div>)}
+  </div>;
+}
+
+/** The queued messages not already shown as this browser's own sends waiting for the transcript. */
+export function queuedNotSent(queued: readonly string[], sends: readonly Pick<WaitingSend, "text">[]): readonly string[] {
+  if (queued.length === 0) return queued;
+  const sent = sends.map((send) => send.text.trim());
+  return queued.filter((text) => {
+    const at = sent.indexOf(text.trim());
+    if (at === -1) return true;
+    sent.splice(at, 1);
+    return false;
+  });
+}

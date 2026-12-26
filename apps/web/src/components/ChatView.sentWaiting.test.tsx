@@ -289,3 +289,21 @@ test.each([true, false])("native thinking shows elapsed in its status only witho
   if (withWork) expect(footer.textContent).toBe("Thinking…");
   else expect(footer.textContent).toMatch(/Thinking…· [1-9]\d*s/);
 });
+
+test("a message Claude Code holds in its own queue shows below the conversation, once, until a turn takes it in", async () => {
+  const paneId = "queued-in-claude";
+  const key = waitingKey("local", paneId);
+  const turns: ConversationResponse["turns"] = [{ role: "user", ts: new Date(Date.now() - 10_000).toISOString(), parts: [{ kind: "text", text: "build it" }] }];
+  answer = { source: "claude-transcript", turns, queued: ["also run the tests", "typed here too"] };
+  rememberWaitingSend(key, "typed here too", Date.now() - 1_000);
+  try {
+    const applied = Promise.withResolvers<void>();
+    await page.render(createElement(SettingsProvider, null, createElement(ChatView, {
+      paneId, refreshKey: 0, connected: true, ended: false, agent: "claude", agentStatus: "working", onMetadata: () => { applied.resolve(); },
+    })));
+    await act(async () => { await within(applied.promise, 5_000, "the conversation read"); });
+    const queued = [...page.container.querySelectorAll(".chat-turn-queued")].map((row) => row.textContent);
+    expect(queued).toEqual(["also run the tests"]);
+    expect(page.container.querySelector(".chat-queued-mark")?.getAttribute("aria-label")).toBe("Queued in Claude Code");
+  } finally { act(() => { forgetWaitingSends(key); }); }
+});

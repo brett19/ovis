@@ -39,7 +39,7 @@ import { PAGE_OVERLAP_ROWS, pageScrollDistance } from "../lib/pageScroll.ts";
 import { dropPendingListScroll, listEndPadded } from "../lib/followScroll.ts";
 import { paneStatus } from "../lib/status.ts";
 import { settleWaitingSends, waitingKey } from "../lib/sentWaiting.ts";
-import { SentWaitingList, useWaitingSends } from "./SentWaiting.tsx";
+import { QueuedList, queuedNotSent, SentWaitingList, useWaitingSends } from "./SentWaiting.tsx";
 import { AskCards, AsksOnContext } from "./AskCards.tsx";
 import { DelegationCards, DelegationNotes, lastEndedTurn } from "./DelegationCards.tsx";
 import { ConversationRefresh } from "../lib/conversationRefresh.ts";
@@ -186,6 +186,7 @@ export interface ChatViewProps {
 }
 
 const NO_ROWS: readonly PendingMessageView[] = [];
+const NO_QUEUED: readonly string[] = [];
 
 
 export const ChatView = memo(function ChatView({ paneId, presentationKey, finishEpoch, finishId, active = true, visible: paneVisible = true, pageScroll, refreshKey, invalidationKey = 0, onConversationWatch, onConversationDelta, conversationPushes = false, onTerminalOutput, sentKey = 0, unsentKey = 0, pendingRows = NO_ROWS, localSend, navigation, connected, ended, agent, recap = null, agentStatus, backgroundWait = false, backgroundWaitLine = false, agentSession = null, agentSessionLastSeen = false, onMetadata, onRead, greeted = false, onPrompt, onSuggestion, onRestored, promptRefreshKey = 0, approvalReflowRevision = 0, approvalReflowPromptId, refreshingApproval = false, onApprovalReflowRead, pendingAnswer = null, onPendingAnswerDone, promptDock = null, onPromptAnswered, title = null, onOpenTerminal, covered = false, interactive = false, watching = false, quotable = false, readOnly = false, cwd = null, promptContext = null, onCloseSearch, onAnswerMayRemain }: ChatViewProps) {
@@ -305,6 +306,7 @@ export const ChatView = memo(function ChatView({ paneId, presentationKey, finish
   else if (promptOccurrence.current.of?.id !== prompt.id) promptOccurrence.current = { of: prompt, count: promptOccurrence.current.count + 1 };
   const [abandoned, setAbandoned] = useState<{ count: number; branches: number; summary: string | null } | null>(null);
   const [transcriptBytes, setTranscriptBytes] = useState<number | null>(null);
+  const [queued, setQueued] = useState<readonly string[]>(NO_QUEUED);
   // the suggestion is handed up from each read, with the pane that read it: never kept here,
   // where a pane switch or a send upstream could leave it stale
   const onSuggestionRef = useRef(onSuggestion);
@@ -424,7 +426,7 @@ export const ChatView = memo(function ChatView({ paneId, presentationKey, finish
     onMetadataRef, pagePrompts, pagingAway, paneId, peekPaneConversation, prependAnchor, renderedState, restorePages,
     restoring, setAbandoned, setAway, setCancelledAtSend, setError, setErrorStatus, setFailures, setGoingCancel,
     setHistoryId, setLiveStream, setLoaded, setNewMessages, setOlder, setOlderCursor, setOlderState, setOutcomes,
-    setOutcomesRead, setPrompt, setRestored, setScreenRead, setSentOver, setStale, setState, setTranscriptBytes,
+    setOutcomesRead, setPrompt, setQueued, setRestored, setScreenRead, setSentOver, setStale, setState, setTranscriptBytes,
     shownAt, shownPane, slots, slotsHistory, stickToBottom, stopRestore, wasConnected, workStatusRef
   });
 
@@ -784,6 +786,7 @@ export const ChatView = memo(function ChatView({ paneId, presentationKey, finish
   const waitKey = waitingKey(machineId, paneId);
   const sentWaiting = useWaitingSends(machineId, paneId, connected);
   const waitingShown = sentWaiting.length > 0 && state.source === "conversation";
+  const queuedShown = useMemo(() => state.source === "conversation" ? queuedNotSent(queued, sentWaiting) : NO_QUEUED, [state.source, queued, sentWaiting]);
   const transcriptRows = useMemo((): ChatRow[] => {
     return withOutcomes.map((row, index): ChatRow => {
       if (row.kind === "sent") return { key: `outcome:${row.outcome.id}`, turn: null, outcome: row.outcome, beforeUser: false };
@@ -944,6 +947,7 @@ export const ChatView = memo(function ChatView({ paneId, presentationKey, finish
       {showDelegatedTasks ? <DelegationCards paneId={paneId} interactive={interactive && !watching} endedTurn={endedTurn} /> : <DelegationNotes />}
       {waitingShown && <SentWaitingList sends={sentWaiting} paneKey={waitKey} agent={agent}
         resting={isAgentAtRest(workStatus)} onOpenTerminal={openTerminal} />}
+      {queuedShown.length > 0 && <QueuedList texts={queuedShown} agent={agent} />}
       {error !== null && !waiting && (errorStatus === 401
         ? <p className="chat-inline-state chat-inline-error" role="alert">{t("locked — the token gate is asking again")}</p>
         : firstRead ? <ChatFirstReadFailure failure={error} onRetry={retryRead} onOpenTerminal={openTerminal} />
@@ -981,7 +985,7 @@ export const ChatView = memo(function ChatView({ paneId, presentationKey, finish
         </div>}
       </dl>}
       {ended && <p className="chat-endcap self-center m-0 text-text-dim text-xs w-full flex items-center gap-[var(--space-2)] before:content-[''] before:flex-1 before:border-t-[length:var(--hairline)] before:border-t-border after:content-[''] after:flex-1 after:border-t-[length:var(--hairline)] after:border-t-border">{t("terminal ended")}</p>}
-  </>, [paneId, waitWords, answeredAsks, firstRead, loading, sentWaiting, state.source, state.unavailable, waitKey, agent, workStatus, openTerminal, error,
+  </>, [paneId, waitWords, answeredAsks, firstRead, loading, sentWaiting, queuedShown, state.source, state.unavailable, waitKey, agent, workStatus, openTerminal, error,
     waiting, errorStatus, retryRead, loaded, stale, showActivity, activity, workBlockLive, activityClass,
     activityReserved, answerOnlyLive, showBackgroundWait, showHermesWait, empty, prompt, greeted, blank,
     ended, agentSessionLastSeen, agentSession, state.openCodeSession, interactive, watching, visible, recap, showDelegatedTasks, endedTurn, connected, conversationRefresh, t]);

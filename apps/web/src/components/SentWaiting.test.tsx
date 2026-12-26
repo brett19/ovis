@@ -12,7 +12,7 @@ import { imageMention } from "../lib/compose.ts";
 import { rememberUploadedImage } from "../lib/uploadedImages.ts";
 import { ChatPaneContext } from "./ChatWork.tsx";
 import { Turn } from "./ChatTurn.tsx";
-import { SentWaitingList, useWaitingSends } from "./SentWaiting.tsx";
+import { queuedNotSent, SentWaitingList, useWaitingSends } from "./SentWaiting.tsx";
 
 const at = Date.parse("2026-10-29T03:00:00Z");
 const send: WaitingSend = { id: 1, pane: "local:p1", text: "fix the flaky test", at, after: null };
@@ -256,5 +256,12 @@ describe("mounted", () => {
       settleWaitingSends(key, [{ role: "user", ts: new Date(at + 500).toISOString(), parts: [{ kind: "text", text: "Look at the columns,     Nov 2025    Nov 2024" }] }], at + 600, true, "pi-transcript");
       expect(currentWaitingSends(key)).toEqual([]);
     } finally { act(() => { forgetWaitingSends(key); }); }
+  });
+});
+
+describe("queuedNotSent", () => {
+  test("leaves out each queued message this browser already shows as its own send, one for one", () => {
+    expect(queuedNotSent(["a", "b", "a"], [{ text: "a " }])).toEqual(["b", "a"]);
+    expect(queuedNotSent(["a"], [])).toEqual(["a"]);
   });
 });
